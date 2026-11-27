@@ -1,0 +1,16 @@
+seed: 0
+n_per_expert: 5000
+max_tokens: 1024
+experts:
+  - {name: maths,     hf_id: openai/gsm8k,                        config: main,           split: train}
+  - {name: code,      hf_id: ise-uiuc/Magicoder-OSS-Instruct-75K, config: null,           split: train}
+  - {name: medical,   hf_id: qiaojin/PubMedQA,                    config: pqa_artificial, split: train}
+  - {name: dolly,     hf_id: databricks/databricks-dolly-15k,     config: null,           split: train}
+  - {name: summarise, hf_id: abisee/cnn_dailymail,                config: "3.0.0",        split: train}
+  - {name: science,   hf_id: allenai/sciq,                        config: null,           split: train}
+  - {name: chat,      hf_id: timdettmers/openassistant-guanaco,   config: null,           split: train}
+  - {name: reading,   hf_id: rajpurkar/squad,                     config: null,           split: train}
+  - {name: multiling, hf_id: CohereLabs/aya_dataset,              config: null,           split: train}
+  - {name: writing,   hf_id: euclaise/writingprompts,             config: null,           split: train}
+  - {name: sql,       hf_id: b-mc2/sql-create-context,            config: null,           split: train, held_out: true}
+  - {name: finance,   hf_id: gbharti/finance-alpaca,              config: null,           split: train, held_out: true}
