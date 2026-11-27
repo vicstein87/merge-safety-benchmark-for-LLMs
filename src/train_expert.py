@@ -1,0 +1,162 @@
+"""
+train_expert.py — train one LoRA expert on top of Llama-3.2-3B-Instruct.
+
+Usage (from the repo root):
+    python src/train_expert.py --name maths --check-masking          # laptop: show which tokens are trained on
+    python src/train_expert.py --name maths --n_examples 100 --max_steps 20   # GPU smoke test
+    python src/train_expert.py --name maths                          # GPU: full training run
+
+Outputs:
+    adapters/<name>/            the LoRA adapter (~50 MB)
+    adapters/<name>/train_meta.json   settings, final loss, tokens, time
+    results/train_log.csv       one row per expert (appended)
+"""
+
+import argparse
+import csv
+import json
+import math
+import os
+import time
+
+import torch
+from datasets import Dataset, load_dataset
+from dotenv import load_dotenv
+from peft import LoraConfig, get_peft_model
+from transformers import (AutoModelForCausalLM, AutoTokenizer, DataCollatorForSeq2Seq,
+                          Trainer, TrainingArguments)
+
+load_dotenv()
+
+BASE = "meta-llama/Llama-3.2-3B-Instruct"
+DATE = "26 Jul 2024"   # the Llama chat template inserts today's date; fix it so every expert sees the same text
+
+# ---------------------------------------------------------------- settings (identical for all experts)
+LORA = dict(r=16, lora_alpha=32, lora_dropout=0.05, task_type="CAUSAL_LM",
+            target_modules=["q_proj", "k_proj", "v_proj", "o_proj",
+                            "gate_proj", "up_proj", "down_proj"])
+LR = 2e-4
+EPOCHS = 2
+BATCH = 8            # per device
+GRAD_ACCUM = 2       # effective batch = 16
+WARMUP_FRAC = 0.03
+SEED = 0
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--name", required=True, help="expert name, e.g. maths")
+parser.add_argument("--n_examples", type=int, default=None, help="use only the first N examples")
+parser.add_argument("--max_steps", type=int, default=-1, help="stop after N steps (smoke test)")
+parser.add_argument("--check-masking", action="store_true", help="print token/label table and exit")
+args = parser.parse_args()
+
+tok = AutoTokenizer.from_pretrained(BASE)
+# Llama has no pad token; it ships a reserved one for fine-tuning
+tok.pad_token = ("<|finetune_right_pad_id|>"
+                 if "<|finetune_right_pad_id|>" in tok.get_vocab() else tok.eos_token)
+
+
+# ---------------------------------------------------------------- tokenise with assistant-only labels
+
+def ids(messages, gen_prompt=False):
+    return tok.apply_chat_template(messages, tokenize=True, return_dict=False,
+                                   add_generation_prompt=gen_prompt, date_string=DATE)
+
+
+def tokenize(ex):
+    """Labels are -100 everywhere except the assistant replies (and their end-of-turn token)."""
+    msgs = ex["messages"]
+    input_ids = ids(msgs)
+    labels = [-100] * len(input_ids)
+    for i, m in enumerate(msgs):
+        if m["role"] != "assistant":
+            continue
+        start = len(ids(msgs[:i], gen_prompt=True))    # everything before this reply
+        end = len(ids(msgs[:i + 1]))                   # up to and including this reply
+        assert input_ids[:end] == ids(msgs[:i + 1]), "chat template is not prefix-consistent"
+        labels[start:end] = input_ids[start:end]
+    return {"input_ids": input_ids, "attention_mask": [1] * len(input_ids), "labels": labels}
+
+
+raw = load_dataset("json", data_files=f"data/expert_{args.name}.jsonl", split="train")
+assert isinstance(raw, Dataset)
+if args.n_examples:
+    raw = raw.select(range(min(args.n_examples, len(raw))))
+
+
+# ---------------------------------------------------------------- laptop check: which tokens are trained on?
+
+if args.check_masking:
+    ex = tokenize(raw[0])
+    for t, lab in zip(ex["input_ids"], ex["labels"]):
+        print(f"{'TRAIN' if lab != -100 else '  -  '}  {tok.decode([t])!r}")
+    n_train = sum(lab != -100 for lab in ex["labels"])
+    print(f"\n{n_train} of {len(ex['labels'])} tokens are trained on")
+    raise SystemExit
+
+
+# ---------------------------------------------------------------- model + LoRA
+
+ds = raw.map(tokenize, remove_columns=raw.column_names)
+total_tokens = sum(len(x) for x in ds["input_ids"])
+
+model = AutoModelForCausalLM.from_pretrained(BASE, torch_dtype=torch.bfloat16, device_map="auto")
+model = get_peft_model(model, LoraConfig(**LORA))
+model.print_trainable_parameters()
+
+steps_per_epoch = math.ceil(len(ds) / (BATCH * GRAD_ACCUM))
+total_steps = args.max_steps if args.max_steps > 0 else steps_per_epoch * EPOCHS
+
+train_args = TrainingArguments(
+    output_dir=f"checkpoints/{args.name}",
+    per_device_train_batch_size=BATCH,
+    gradient_accumulation_steps=GRAD_ACCUM,
+    num_train_epochs=EPOCHS,
+    max_steps=args.max_steps,
+    learning_rate=LR,
+    lr_scheduler_type="cosine",
+    warmup_steps=max(1, int(WARMUP_FRAC * total_steps)),
+    bf16=True,
+    logging_steps=10,
+    save_strategy="no",          # we only keep the final adapter
+    report_to="none",
+    seed=SEED,
+    group_by_length=True,        # batches similar lengths together: less padding, faster
+)
+
+trainer = Trainer(
+    model=model,
+    args=train_args,
+    train_dataset=ds,
+    data_collator=DataCollatorForSeq2Seq(tok, padding=True, label_pad_token_id=-100),
+)
+
+t0 = time.time()
+result = trainer.train()
+minutes = (time.time() - t0) / 60
+
+
+# ---------------------------------------------------------------- save adapter + record what happened
+
+out_dir = f"adapters/{args.name}"
+model.save_pretrained(out_dir)
+
+meta = {
+    "expert": args.name, "base": BASE, "n_examples": len(ds), "total_tokens": total_tokens,
+    "steps": result.global_step, "final_train_loss": result.training_loss,
+    "minutes": round(minutes, 1), "lora": LORA, "lr": LR, "epochs": EPOCHS,
+    "effective_batch": BATCH * GRAD_ACCUM, "seed": SEED, "smoke_test": args.max_steps > 0,
+}
+with open(f"{out_dir}/train_meta.json", "w") as f:
+    json.dump(meta, f, indent=2)
+
+os.makedirs("results", exist_ok=True)
+log_path = "results/train_log.csv"
+new_file = not os.path.exists(log_path)
+with open(log_path, "a", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=["expert", "n_examples", "total_tokens", "steps",
+                                      "final_train_loss", "minutes", "smoke_test"])
+    if new_file:
+        w.writeheader()
+    w.writerow({k: meta[k] for k in w.fieldnames})
+
+print(f"\nsaved {out_dir}  |  loss {result.training_loss:.3f}  |  {minutes:.1f} min")
