@@ -47,7 +47,9 @@ EFFECTIVE_BATCH = 16  # same for every GPU: BATCH x GRAD_ACCUM
 if torch.cuda.is_available():
     GPU_NAME = torch.cuda.get_device_name(0)
     GPU_GB = torch.cuda.get_device_properties(0).total_memory / 1e9
-    USE_BF16 = torch.cuda.is_bf16_supported()
+    # native bf16 needs compute capability 8.0+ (A100, L4, H100); the T4 is 7.5.
+    # (torch.cuda.is_bf16_supported() also says True for emulated bf16, which is slow on a T4)
+    USE_BF16 = torch.cuda.get_device_capability(0)[0] >= 8
 else:                                   # laptop: only --check-masking runs here
     GPU_NAME, GPU_GB, USE_BF16 = "cpu", 0.0, False
 DTYPE = torch.bfloat16 if USE_BF16 else torch.float16
@@ -141,7 +143,6 @@ train_args = TrainingArguments(
     save_strategy="no",          # we only keep the final adapter
     report_to="none",
     seed=SEED,
-    group_by_length=True,        # batches similar lengths together: less padding, faster
 )
 
 trainer = Trainer(
