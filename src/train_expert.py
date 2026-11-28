@@ -12,11 +12,14 @@ Outputs:
     results/train_log.csv       one row per expert (appended)
 """
 
+import os
+# reduce GPU memory fragmentation (must be set before torch is imported)
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
 import argparse
 import csv
 import json
 import math
-import os
 import time
 
 import torch
@@ -43,7 +46,7 @@ EFFECTIVE_BATCH = 16  # same for every GPU: BATCH x GRAD_ACCUM
 
 # ---------------------------------------------------------------- GPU-dependent settings (chosen automatically)
 # A100 (40/80 GB): bf16, batch 8 x 2      L4 (24 GB): bf16, batch 4 x 4
-# T4 (16 GB): no bf16 support -> fp16, batch 2 x 8, gradient checkpointing to save memory
+# T4 (16 GB): no bf16 support -> fp16, batch 1 x 16, gradient checkpointing to save memory
 if torch.cuda.is_available():
     GPU_NAME = torch.cuda.get_device_name(0)
     GPU_GB = torch.cuda.get_device_properties(0).total_memory / 1e9
@@ -58,7 +61,7 @@ if GPU_GB > 35:
 elif GPU_GB > 20:
     BATCH, GRAD_CKPT = 4, False
 else:
-    BATCH, GRAD_CKPT = 2, True
+    BATCH, GRAD_CKPT = 1, True     # batch 2 ran out of memory on long examples
 GRAD_ACCUM = EFFECTIVE_BATCH // BATCH
 
 parser = argparse.ArgumentParser()
