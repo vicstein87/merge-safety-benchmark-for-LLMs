@@ -99,7 +99,7 @@ if args.check_masking:
 ds = raw.map(tokenize, remove_columns=raw.column_names)
 total_tokens = sum(len(x) for x in ds["input_ids"])
 
-model = AutoModelForCausalLM.from_pretrained(BASE, torch_dtype=torch.bfloat16, device_map="auto")
+model = AutoModelForCausalLM.from_pretrained(BASE, dtype=torch.bfloat16, device_map="auto")
 model = get_peft_model(model, LoraConfig(**LORA))
 model.print_trainable_parameters()
 
