@@ -37,10 +37,27 @@ LORA = dict(r=16, lora_alpha=32, lora_dropout=0.05, task_type="CAUSAL_LM",
                             "gate_proj", "up_proj", "down_proj"])
 LR = 2e-4
 EPOCHS = 2
-BATCH = 8            # per device
-GRAD_ACCUM = 2       # effective batch = 16
 WARMUP_FRAC = 0.03
 SEED = 0
+EFFECTIVE_BATCH = 16  # same for every GPU: BATCH x GRAD_ACCUM
+
+# ---------------------------------------------------------------- GPU-dependent settings (chosen automatically)
+# A100 (40/80 GB): bf16, batch 8 x 2      L4 (24 GB): bf16, batch 4 x 4
+# T4 (16 GB): no bf16 support -> fp16, batch 2 x 8, gradient checkpointing to save memory
+if torch.cuda.is_available():
+    GPU_NAME = torch.cuda.get_device_name(0)
+    GPU_GB = torch.cuda.get_device_properties(0).total_memory / 1e9
+    USE_BF16 = torch.cuda.is_bf16_supported()
+else:                                   # laptop: only --check-masking runs here
+    GPU_NAME, GPU_GB, USE_BF16 = "cpu", 0.0, False
+DTYPE = torch.bfloat16 if USE_BF16 else torch.float16
+if GPU_GB > 35:
+    BATCH, GRAD_CKPT = 8, False
+elif GPU_GB > 20:
+    BATCH, GRAD_CKPT = 4, False
+else:
+    BATCH, GRAD_CKPT = 2, True
+GRAD_ACCUM = EFFECTIVE_BATCH // BATCH
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--name", required=True, help="expert name, e.g. maths")
@@ -99,7 +116,8 @@ if args.check_masking:
 ds = raw.map(tokenize, remove_columns=raw.column_names)
 total_tokens = sum(len(x) for x in ds["input_ids"])
 
-model = AutoModelForCausalLM.from_pretrained(BASE, dtype=torch.bfloat16, device_map="auto")
+print(f"GPU: {GPU_NAME} ({GPU_GB:.0f} GB) | dtype {DTYPE} | batch {BATCH} x accum {GRAD_ACCUM} | grad ckpt {GRAD_CKPT}")
+model = AutoModelForCausalLM.from_pretrained(BASE, dtype=DTYPE, device_map="auto")
 model = get_peft_model(model, LoraConfig(**LORA))
 model.print_trainable_parameters()
 
@@ -115,7 +133,10 @@ train_args = TrainingArguments(
     learning_rate=LR,
     lr_scheduler_type="cosine",
     warmup_steps=max(1, int(WARMUP_FRAC * total_steps)),
-    bf16=True,
+    bf16=USE_BF16,
+    fp16=not USE_BF16,           # T4: fp16 mixed precision (LoRA weights are kept in float32 by PEFT)
+    gradient_checkpointing=GRAD_CKPT,
+    gradient_checkpointing_kwargs={"use_reentrant": False} if GRAD_CKPT else None,
     logging_steps=10,
     save_strategy="no",          # we only keep the final adapter
     report_to="none",
@@ -144,7 +165,9 @@ meta = {
     "expert": args.name, "base": BASE, "n_examples": len(ds), "total_tokens": total_tokens,
     "steps": result.global_step, "final_train_loss": result.training_loss,
     "minutes": round(minutes, 1), "lora": LORA, "lr": LR, "epochs": EPOCHS,
-    "effective_batch": BATCH * GRAD_ACCUM, "seed": SEED, "smoke_test": args.max_steps > 0,
+    "effective_batch": BATCH * GRAD_ACCUM, "batch": BATCH, "grad_accum": GRAD_ACCUM,
+    "gpu": GPU_NAME, "dtype": str(DTYPE), "grad_checkpointing": GRAD_CKPT,
+    "seed": SEED, "smoke_test": args.max_steps > 0,
 }
 with open(f"{out_dir}/train_meta.json", "w") as f:
     json.dump(meta, f, indent=2)
@@ -154,7 +177,7 @@ log_path = "results/train_log.csv"
 new_file = not os.path.exists(log_path)
 with open(log_path, "a", newline="") as f:
     w = csv.DictWriter(f, fieldnames=["expert", "n_examples", "total_tokens", "steps",
-                                      "final_train_loss", "minutes", "smoke_test"])
+                                      "final_train_loss", "minutes", "gpu", "dtype", "smoke_test"])
     if new_file:
         w.writeheader()
     w.writerow({k: meta[k] for k in w.fieldnames})
