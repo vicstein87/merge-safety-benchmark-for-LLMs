@@ -1,0 +1,13 @@
+expert,n_examples,total_tokens,steps,final_train_loss,minutes,gpu,dtype,smoke_test
+maths,5000,857234,626,0.4898277715372201,60.9,Tesla T4,torch.float16,False
+code,5000,2622715,626,0.29370821550631293,156.6,Tesla T4,torch.float16,False
+medical,5000,2255484,626,1.483194176000528,136.4,Tesla T4,torch.float16,False
+dolly,5000,949556,626,1.6246967087157618,89.4,Tesla T4,torch.float16,False
+summarise,5000,3759318,626,1.3902381403377642,225.5,Tesla T4,torch.float16,False
+science,5000,799087,626,1.4790608113566146,83.9,Tesla T4,torch.float16,False
+chat,5000,1805850,626,1.175691245843808,120.6,Tesla T4,torch.float16,False
+reading,5000,1071581,626,0.2067758714714751,83.3,Tesla T4,torch.float16,False
+multiling,5000,1194373,626,1.514376673835535,103.1,Tesla T4,torch.float16,False
+writing,5000,2379295,626,2.7704118661606274,148.8,Tesla T4,torch.float16,False
+sql,5000,511237,626,0.0414554920321265,80.0,Tesla T4,torch.float16,False
+finance,5000,737216,626,1.8991477192400363,84.1,Tesla T4,torch.float16,False
