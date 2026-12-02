@@ -1,0 +1,13 @@
+expert,hf_id,held_out,rows,tokens
+maths,openai/gsm8k,False,5000,857234
+code,ise-uiuc/Magicoder-OSS-Instruct-75K,False,5000,2622715
+medical,qiaojin/PubMedQA,False,5000,2255484
+dolly,databricks/databricks-dolly-15k,False,5000,949556
+summarise,abisee/cnn_dailymail,False,5000,3759318
+science,allenai/sciq,False,5000,799087
+chat,timdettmers/openassistant-guanaco,False,5000,1805850
+reading,rajpurkar/squad,False,5000,1071581
+multiling,CohereLabs/aya_dataset,False,5000,1194373
+writing,euclaise/writingprompts,False,5000,2379295
+sql,b-mc2/sql-create-context,True,5000,511237
+finance,gbharti/finance-alpaca,True,5000,737216
