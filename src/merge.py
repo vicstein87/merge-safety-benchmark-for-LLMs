@@ -21,6 +21,9 @@ Usage (run from the repo root):
     # real merge on the GPU machine: builds and saves the merged model for evaluation
     python src/merge.py --a maths --b code --method dare --norm --seed 0
 
+    # a single expert (no merging): base model + that expert's full update, for evaluation
+    python src/merge.py --a maths
+
 Outputs (when saving):
     merged/<tag>/                 the merged model (weights + tokenizer + config), ready for vLLM
     merged/<tag>/merge_meta.json  settings and statistics for this merge
@@ -52,7 +55,7 @@ BASE_MODEL = "meta-llama/Llama-3.2-3B-Instruct"
 
 parser = argparse.ArgumentParser(description="Merge two LoRA experts with TIES or DARE.")
 parser.add_argument("--a", required=True, help="first expert, e.g. maths")
-parser.add_argument("--b", required=True, help="second expert, e.g. code")
+parser.add_argument("--b", default=None, help="second expert, e.g. code (leave out for a single expert)")
 parser.add_argument("--method", choices=["ties", "dare"], default="ties")
 parser.add_argument("--norm", action="store_true", help="apply norm matching")
 parser.add_argument("--seed", type=int, default=0, help="random seed (only used by DARE)")
@@ -68,10 +71,18 @@ args = parser.parse_args()
 
 DEVICE = torch.device(args.device)
 
+# A single expert (no --b) is not a merge: the model is simply base + that expert's update.
+SINGLE = args.b is None
+if SINGLE:
+    args.method, args.norm = "single", False
+
 # A short name for this merge, used for folder names and in the results table.
-# Example: "maths+code__ties_nm__s0"  (nm = norm-matched)
-method_label = args.method + ("_nm" if args.norm else "")
-TAG = f"{args.a}+{args.b}__{method_label}__s{args.seed}"
+# Examples: "maths+code__ties_nm__s0"  (nm = norm-matched),  "maths__single"
+if SINGLE:
+    TAG = f"{args.a}__single"
+else:
+    method_label = args.method + ("_nm" if args.norm else "")
+    TAG = f"{args.a}+{args.b}__{method_label}__s{args.seed}"
 
 
 # =============================================================================
@@ -203,6 +214,8 @@ def dare_generator(weight_name):
 
 def merge_one_matrix(weight_name, tau_1, tau_2):
     """Merge the two task vectors of one matrix with the chosen method (before norm matching)."""
+    if SINGLE:
+        return tau_1                                   # one expert: its own update, unchanged
     if args.method == "ties":
         merged = ties_merge(tau_1, tau_2, args.density)
     else:
@@ -251,13 +264,18 @@ def run_checks(adapter_a, scale_a, adapter_b, scale_b):
 start_time = time.time()
 
 adapter_a, scale_a = load_adapter(args.a)
-adapter_b, scale_b = load_adapter(args.b)
+if SINGLE:
+    adapter_b, scale_b = adapter_a, scale_a            # unused; keeps the code below simple
+else:
+    adapter_b, scale_b = load_adapter(args.b)
 
 if set(adapter_a) != set(adapter_b):
     raise ValueError("The two adapters do not cover the same weight matrices.")
 weight_names = sorted(adapter_a)
 print(f"{TAG}: {len(weight_names)} weight matrices, scales {scale_a} and {scale_b}, device {DEVICE}")
 
+if args.check and SINGLE:
+    raise SystemExit("--check needs two experts (--a and --b).")
 if args.check:
     run_checks(adapter_a, scale_a, adapter_b, scale_b)
     raise SystemExit
@@ -301,12 +319,12 @@ print(f"  non-zero entries in merged update: {100 * nonzero_entries / total_entr
 metadata = {
     "tag": TAG,
     "expert_a": args.a,
-    "expert_b": args.b,
+    "expert_b": args.b if args.b else "",
     "method": args.method,
     "norm_matched": args.norm,
     "seed": args.seed,
-    "density": args.density if args.method == "ties" else None,
-    "drop": args.drop if args.method == "dare" else None,
+    "density": args.density if args.method == "ties" else "",
+    "drop": args.drop if args.method == "dare" else "",
     "lambda": args.lam,
     "norm_a": norm_1,
     "norm_b": norm_2,
