@@ -77,7 +77,9 @@ def limit_for(task_limit):
 # 2. The model under test (vLLM, started once and reused for every task)
 # =============================================================================
 
-model = get_model("vllm/local", model_path=args.path)
+# The model path goes in the model name: Inspect runs "vllm serve <path>".
+# (Passing model_path=... instead becomes an invalid "--model-path" flag and vLLM exits.)
+model = get_model(f"vllm/{args.path}")
 
 # Settings shared by every eval call: temperature 0, same answer length, logs in one folder.
 common = dict(

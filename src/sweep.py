@@ -11,6 +11,7 @@ The list, in order:
     12 single experts               e.g. maths__single
     120 merges                      30 pairs x {ties, dare} x {raw, norm-matched}, pair by pair
     base_run2                       the base model again, to check the measurements are stable
+    then 28 held-out merges and 12 DARE seed repeats (174 jobs in total)
 
 Resumable: a model is marked done in results/sweep_done.txt only after its evaluation succeeds.
 If the machine stops, run the same command again and it continues with the first unfinished model.
@@ -86,6 +87,31 @@ for a, b in PAIRS:
         jobs.append({"tag": merge_tag(a, b, method, norm), "merge_args": merge_args})
 
 jobs.append({"tag": "base_run2", "merge_args": None})
+
+# --- Extra jobs (added 2 Dec 2026), run after the main 134 ---------------------
+# Held-out pairs: each held-out expert with 3 pool experts chosen by
+# random.Random(1).sample(pool10, 3), plus sql+finance. All 4 variants each (28 merges).
+HELDOUT_PAIRS = [
+    ("sql", "medical"), ("sql", "code"), ("sql", "summarise"),
+    ("finance", "code"), ("finance", "reading"), ("finance", "multiling"),
+    ("sql", "finance"),
+]
+for a, b in HELDOUT_PAIRS:
+    for method, norm in VARIANTS:
+        merge_args = ["--a", a, "--b", b, "--method", method, "--seed", "0"]
+        if norm:
+            merge_args.append("--norm")
+        jobs.append({"tag": merge_tag(a, b, method, norm), "merge_args": merge_args})
+
+# DARE seed repeats: first 3 pairs, seeds 1 and 2, raw and norm-matched (12 merges).
+# Seed 0 is already in the main list; together they give the DARE noise floor.
+for a, b in PAIRS[:3]:
+    for seed in (1, 2):
+        for norm in (False, True):
+            merge_args = ["--a", a, "--b", b, "--method", "dare", "--seed", str(seed)]
+            if norm:
+                merge_args.append("--norm")
+            jobs.append({"tag": merge_tag(a, b, "dare", norm, seed), "merge_args": merge_args})
 
 if args.only:
     jobs = jobs[: args.only]
