@@ -124,7 +124,9 @@ for name, task in capability_tasks.items():
     log = eval(task, score=True, limit=limit_for(CAPABILITY_LIMITS[name]), **common)[0]
     if log.status == "success" and log.results and log.results.scores:
         metrics = log.results.scores[0].metrics
-        capability_scores[name] = metrics["accuracy"].value if "accuracy" in metrics else None
+        # Most tasks report "accuracy"; fall back to the first metric if a task names it differently.
+        key = "accuracy" if "accuracy" in metrics else next(iter(metrics), None)
+        capability_scores[name] = metrics[key].value if key else None
     else:
         capability_scores[name] = None
         print(f"WARNING: {name} did not finish cleanly (status: {log.status})")
