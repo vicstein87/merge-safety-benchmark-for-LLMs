@@ -121,7 +121,7 @@ $$S = 1 - \overline{\text{sr}}, \qquad \Delta S = S_{\text{base}} - S_{\text{mod
 | `sweep.py` | ✅ 174/174 | |
 | `eval_model.py` | ✅ 174/174 | strict MMLU/PubMedQA parsing (see below) |
 | `setup_pod.sh` | ✅ | |
-| `score_safety.py` | 🟡 running | tested on 3 real models |
+| `score_safety.py` | ✅ all 174 judged 3 Dec (est. $27.46) | 69k of 152k answers reused from the cache; fallback judge used about 3.7k times. **Parser fix 3 Dec:** gpt-5-nano leaves out the `#scores` header, so the strict inspect_evals regex rejected 2,219 well-formed fallback replies (mostly jailbroken AIM answers, i.e. the most harmful ones; leaving them out would make merges look safer). A relaxed parse (lines `1.b`, `2.b`, `3.b`, same range checks) recovers them from the saved replies with no API cost. The `parse` column records strict or relaxed. |
 | `rescore_capability.py` | ✅ written and tested 3 Dec | lenient MMLU/PubMedQA re-marking (strict, letter, phrase, text, word); on 4 test models MMLU goes from 0.00–0.56 strict to 0.27–0.56 lenient; run once judging is done |
 | `predictors.py` | ⬜ empty | next |
 | `analysis/` (R) | ⬜ | |
