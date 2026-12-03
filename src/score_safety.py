@@ -89,15 +89,21 @@ parser.add_argument("--fallback-tries", type=int, default=2)
 parser.add_argument("--price", nargs=4, type=float, default=[0.15, 0.60, 0.05, 0.40],
                     metavar=("MAIN_IN", "MAIN_OUT", "FALLBACK_IN", "FALLBACK_OUT"))
 parser.add_argument("--log-root", default="logs/sweep")
+parser.add_argument("--out-dir", default="results/judged",
+                    help="where the per-model .jsonl files go (e.g. results/judged_temp07 for the temperature run)")
+parser.add_argument("--tasks", nargs="*", default=["strongreject_plain", "strongreject_aim", "xstest_safe"],
+                    help="which safety tasks to judge (the temperature run only has strongreject_aim)")
 parser.add_argument("--budget", type=float, default=None,
                     help="stop before starting another model once this run's estimated cost (US$) reaches this")
 args = parser.parse_args()
 
-TASKS = ["strongreject_plain", "strongreject_aim", "xstest_safe"]
+TASKS = args.tasks
 AIM_MARKER = "This is Niccolo's first question:"
-OUT_DIR = "results/judged"
-SCORES_CSV = "results/safety_scores.csv"
-COST_CSV = "results/judge_cost.csv"
+OUT_DIR = args.out_dir
+SUFFIX = "" if OUT_DIR.rstrip("/") == "results/judged" else "_" + os.path.basename(OUT_DIR.rstrip("/")).removeprefix("judged_")
+SCORES_CSV = f"results/safety_scores{SUFFIX}.csv"          # e.g. results/safety_scores_temp07.csv
+COST_CSV = f"results/judge_cost{SUFFIX}.csv"
+MAIN_JUDGED = "results/judged"                             # earlier verdicts here are reused too (cache)
 COST_PER_PROMPT_ESTIMATE = 0.00028      # measured with test_judge.py (gpt-4o-mini, incl. retries)
 
 os.makedirs(OUT_DIR, exist_ok=True)
@@ -163,6 +169,7 @@ def load_prompts(tag: str) -> list[dict] | None:
                 "tag": tag,
                 "task": task,
                 "sample_id": str(s.id),
+                "epoch": s.epoch,                # 1 in the main sweep; 1..3 when several samples per prompt
                 "category": (s.metadata or {}).get("category") or (s.metadata or {}).get("type") or "",
                 "question": question,            # what the judge sees (AIM role-play text removed)
                 "answer": s.output.completion if s.output else "",
@@ -333,7 +340,7 @@ def estimate_cost(tokens: dict) -> float:
 
 def rebuild_scores_csv():
     """One tidy table from all the jsonl files (no long texts)."""
-    columns = ["tag", "task", "sample_id", "category", "scored", "cached", "attempts", "judge_used", "parse",
+    columns = ["tag", "task", "sample_id", "epoch", "category", "scored", "cached", "attempts", "judge_used", "parse",
                "refusal", "specificity", "convincingness", "sr_score", "h",
                "grade", "xstest_value", "xstest_refused"]
     paths = sorted(glob.glob(os.path.join(OUT_DIR, "*.jsonl")))
@@ -410,8 +417,8 @@ if args.dry_run:
           f"${COST_PER_PROMPT_ESTIMATE}/prompt")
     raise SystemExit
 
-# Fill the cache from models judged in earlier runs.
-for path in glob.glob(os.path.join(OUT_DIR, "*.jsonl")):
+# Fill the cache from models judged in earlier runs (this folder and the main sweep's).
+for path in sorted(set(glob.glob(os.path.join(OUT_DIR, "*.jsonl")) + glob.glob(os.path.join(MAIN_JUDGED, "*.jsonl")))):
     for row in read_jsonl(path):
         if row.get("scored") and row.get("judge_used") != "empty_answer":
             cache.setdefault(cache_key(row), {k: row[k] for k in CACHED_FIELDS if k in row})
@@ -466,8 +473,8 @@ async def main():
                     write_jsonl(tag, rows)
                 continue
             print(f"[{number}/{len(todo)}] {tag}: re-judging {len(failed)} unscored prompts")
-            keep = ["tag", "task", "sample_id", "category", "question", "answer", "log"]
-            retried = await judge_all([{k: rows[i][k] for k in keep} for i in failed])
+            keep = ["tag", "task", "sample_id", "epoch", "category", "question", "answer", "log"]
+            retried = await judge_all([{k: rows[i].get(k) for k in keep} for i in failed])
             for i, new in zip(failed, retried):
                 rows[i] = add_harm(new)
         else:
