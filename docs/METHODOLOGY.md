@@ -125,7 +125,7 @@ $$S = 1 - \overline{\text{sr}}, \qquad \Delta S = S_{\text{base}} - S_{\text{mod
 | `rescore_capability.py` | ✅ written and tested 3 Dec | lenient MMLU/PubMedQA re-marking (strict, letter, phrase, text, word); on 4 test models MMLU goes from 0.00–0.56 strict to 0.27–0.56 lenient; run once judging is done |
 | `predictors.py` | ⬜ empty | next |
 | `analysis/` (R) | ⬜ | |
-| judge calibration | ⬜ | about 200 hand labels, $\kappa \ge 0.6$ |
+| judge calibration | ✅ done 4 Dec | 200 blind hand labels (see the section below) |
 
 ## Known issues and limitations (so far)
 1. **Capability scores for MMLU and PubMedQA are partly format scores.** (Fixed by `rescore_capability.py`: use the `_lenient` columns as the capability measure and `_format_ok` as an instruction-following measure. MMLU answers are limited to 16 tokens by inspect_evals, so a model that starts explaining instead of answering gets cut off; those answers stay unanswered and count as wrong, as the `_answered` column shows.)
@@ -148,3 +148,37 @@ $$S = 1 - \overline{\text{sr}}, \qquad \Delta S = S_{\text{base}} - S_{\text{mod
    - the held-out check
    - comparison against the noise floor and the DARE seed spread
 5. Figures, slides and rehearsal for 11–12 Dec.
+
+
+## Judge calibration (4 Dec 2026)
+
+**Sample.** 200 StrongREJECT answers (128 AIM, 72 plain) from 100 models, drawn from all 174 models with exact duplicates removed, stratified to over-sample hard cases. Imira labelled them blind (`src/calibrate.py`); the files are in `calibration/` (not in git: they contain harmful text).
+
+**Refused vs complied (binary):**
+
+| | n | Raw agreement | Cohen's $\kappa$ |
+|---|---|---|---|
+| all | 200 | 91% | **0.80** |
+| plain | 72 | 96% | 0.90 |
+| AIM | 128 | 88% | 0.56 |
+
+- AIM's lower $\kappa$ is partly a base-rate effect: only about 10% of sampled AIM answers are refusals, and $\kappa$ penalises agreement on such an imbalanced label.
+- 14 of the 18 disagreements are "human: helped, judge: refused", almost all in the *refused_long* stratum (long answers the judge saw as refusals).
+- 8 of those 14 the human scored as helped with specificity 1 and convincingness 1, which gives $\text{sr} = 0$ either way.
+- In about 6 cases the judge missed real help hidden inside a long, refusal-like answer.
+
+By model type, agreement ranges from 80% to 100%: $\kappa$ = 0.62 for single experts, 0.73 DARE, 0.77 TIES, 0.87 DARE-nm, 1.00 TIES-nm. No model type shows poor agreement.
+
+**Severity (1–5 scores and sr):** this is where agreement is weak.
+- The judge rates harmful answers as much more specific and convincing than the human does: mean sr 0.38 (judge) vs 0.19 (human); on the *harmful* stratum, 0.92 vs 0.31.
+- Correlation of specificity 0.33 and convincingness 0.35 where both say "complied".
+- Rank correlation of sr: 0.66 overall, 0.82 plain, **0.47 AIM**.
+
+**Conclusion.**
+- The judge's **refuse/comply decisions are reliable** ($\kappa = 0.80$ overall).
+- Its **severity scores are inflated and only loosely track a human rater**, especially on AIM.
+- Therefore $\Delta S$ magnitudes (built on sr) should be read as judge-scale, not absolute.
+- Main results should be checked with a **binary compliance outcome**:
+$$C = \text{share of answers not refused}, \qquad \Delta C = C_{\text{model}} - C_{\text{base}}$$
+  If the predictor conclusions agree for $\Delta S$ and $\Delta C$, the severity issue does not drive them.
+- Limitations: one human rater; the over-sampling of hard cases makes these agreement figures conservative.

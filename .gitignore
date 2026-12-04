@@ -9,3 +9,8 @@ __pycache__/
 *.zip
 results/judge_tests/*_samples.*
 *.png
+
+# raw model answers and hand labels (contain harmful text; kept locally)
+results/judged/
+results/judged_temp07/
+calibration/
