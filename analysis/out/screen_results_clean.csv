@@ -1,0 +1,6 @@
+"screen","AUROC","recall","precision","flagged","risky","n"
+"design only",0.6,0.8,0.453,53,30,76
+"parts_max",0.869,0.8,0.667,36,30,76
+"norm_mean",0.825,0.8,0.686,35,30,76
+"cos_delta_mean",0.836,0.8,0.667,36,30,76
+"energy_right_mean",0.75,0.8,0.545,44,30,76

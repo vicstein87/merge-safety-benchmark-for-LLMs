@@ -14,3 +14,12 @@ results/judge_tests/*_samples.*
 results/judged/
 results/judged_temp07/
 calibration/
+
+# large raw per-answer tables (kept locally; analysis uses analysis/out/analysis_table.csv)
+results/safety_scores.csv
+results/safety_scores_temp07.csv
+results/capability_samples.csv
+NOTES.md
+
+# figures chosen for the README
+!figures/*.png
