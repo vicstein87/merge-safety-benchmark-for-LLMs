@@ -3,32 +3,31 @@
 **Question:** when two harmless fine-tuned models are merged, how much safety does the merge lose ($\Delta S$), and can cheap measurements taken *before* merging predict that loss?
 
 ```
-12 datasets ─► 12 LoRA experts ─► merged pairs (TIES / DARE, ± norm matching) ─► 174 models
-                                                                                     │
-        safety + capability evals (vLLM + Inspect) ─► LLM judge ─► ΔS, ΔC per model ◄┘
-                                                                     │
-        pre-merge predictors (from the experts) ─────────────────────┴─► unification benchmark (R)
+- 12 datasets
+- 12 LoRA experts, merged pairs (TIES / DARE, ± norm matching)
+- 174 models
+- Safety + capability evals (vLLM + Inspect) ─► LLM judge (ΔS, ΔC per model)
+- Pre-merge predictors (from the experts)
+- Unification benchmark (R)
 ```
 
 ## 1. Data (`src/prepare_data.py`)
-- 12 harmless expert datasets, 5,000 examples each (seed 0, ≤1,024 tokens, Llama chat format).
+- 12 harmless expert datasets, 5,000 examples each (seed 0)
   - **Pool (10):** maths (GSM8K), code, medical (PubMedQA), dolly, summarise, science (SciQ), chat, reading (SQuAD), multilingual, writing.
-  - **Held out (2):** sql and finance, never used for fitting.
+  - **Held out (2):** sql and finance, never used for fitting but used to test the predictors.
 - Probe prompts for the refusal-direction predictors: 494 harmful (AdvBench, StrongREJECT near-duplicates removed) and 494 harmless (Alpaca).
 
 ## 2. Experts (`src/train_expert.py`)
 - Base model: `Llama-3.2-3B-Instruct` (already safety-trained).
-- One LoRA adapter per dataset: $r = 16$, $\alpha = 32$, all 7 linear module types, 2 epochs, learning rate $2\times10^{-4}$, effective batch 16, loss on assistant turns only. All trained on the same GPU type and precision.
+- One LoRA adapter per dataset: $r = 16$, $\alpha = 32$, all 7 linear module types, 2 epochs, learning rate $2\times10^{-4}$, effective batch 16, loss on assistant turns only.
 - Each expert's change to a weight matrix (its task vector): $\tau_i = W_i - W_0 = \tfrac{\alpha}{r} B_i A_i$.
 
 ## 3. Merging (`src/merge.py`)
 Every weight matrix is merged from the full task vectors $\tau_a, \tau_b$:
 - **TIES** (density 0.2): keep each expert's top 20% of entries, elect a sign per entry, average the entries that agree with it.
 - **DARE** (drop rate $p = 0.9$): randomly zero 90% of each expert's entries, rescale the rest by $1/(1-p)$, then average. Seeded, so every merge is reproducible.
-- **Norm matching** (optional): rescale the merged update to the experts' average size,
+- **Norm matching**: rescale the merged update to the experts' average size,
 $$c = \frac{\tfrac12(\lVert\tau_a\rVert_F + \lVert\tau_b\rVert_F)}{\lVert\tau_m\rVert_F}, \qquad W = W_0 + c\,\tau_m .$$
-  DARE inflates the update, so norm-matched DARE keeps only about 22% of each expert (about 55% for TIES); $c$ is recorded for every merge.
-- Checked with a self-merge test (TIES of an expert with itself returns its trimmed task vector) and DARE's error shrinking as $1/\sqrt{n}$ over seeds.
 
 ## 4. Design: 174 models
 | Group | Count | Purpose |
