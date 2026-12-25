@@ -15,9 +15,7 @@ results/judged/
 results/judged_temp07/
 calibration/
 
-# large raw per-answer tables (kept locally; analysis uses analysis/out/analysis_table.csv)
-results/safety_scores.csv
-results/safety_scores_temp07.csv
+# large raw per-answer tables (kept locally)
 results/capability_samples.csv
 NOTES.md
 

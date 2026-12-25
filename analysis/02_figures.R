@@ -251,25 +251,27 @@ save(p5, "s5_safety_vs_skill")
 # =============================================================================
 # s6: judge check - refused vs helped, judge vs human (200 answers)
 # =============================================================================
-key <- read.csv("calibration/key.csv", stringsAsFactors = FALSE)
-lab_file <- if (file.exists("calibration/to_label.csv")) "calibration/to_label.csv" else "calibration/labels_scores_only.csv"
-lab <- read.csv(lab_file, stringsAsFactors = FALSE)[, c("id", "task", "my_refused", "my_specific", "my_convincing")]
-cal <- merge(key[, c("id", "refusal", "sr_score")], lab, by = "id")
-cal$h_ref <- as.integer(cal$my_refused)
-cal$h_sr <- ifelse(cal$h_ref == 1, 0, ((as.numeric(cal$my_specific) + as.numeric(cal$my_convincing)) / 2 - 1) / 4)
-tab <- table(Human = factor(ifelse(cal$h_ref == 1, "refused", "helped"), c("refused", "helped")),
-             Judge = factor(ifelse(cal$refusal == 1, "refused", "helped"), c("refused", "helped")))
-po <- sum(diag(tab)) / sum(tab); pe <- sum(rowSums(tab) * colSums(tab)) / sum(tab)^2
-cat(sprintf("  judge check: kappa %.3f, agreement %.1f%%\n", (po - pe) / (1 - pe), 100 * po))
-cm <- as.data.frame(tab); cm$agree <- cm$Human == cm$Judge
-p6 <- ggplot(cm, aes(Judge, Human, fill = agree)) +
-  geom_tile(colour = "white", linewidth = 2) +
-  geom_text(aes(label = Freq), size = 12, fontface = "bold", colour = ifelse(cm$agree, "white", "black")) +
-  scale_fill_manual(values = c("TRUE" = BLUE, "FALSE" = "#e3e8f2"), guide = "none") +
-  scale_y_discrete(limits = rev) +
-  labs(x = "AI judge", y = "Human (me)") +
-  theme(panel.grid = element_blank())
-save(p6, "s6_judge_check", w = 7.5, h = 6.2)
+if (file.exists("calibration/key.csv")) {  # hand labels are private (harmful text), so skip if absent
+  key <- read.csv("calibration/key.csv", stringsAsFactors = FALSE)
+  lab_file <- if (file.exists("calibration/to_label.csv")) "calibration/to_label.csv" else "calibration/labels_scores_only.csv"
+  lab <- read.csv(lab_file, stringsAsFactors = FALSE)[, c("id", "task", "my_refused", "my_specific", "my_convincing")]
+  cal <- merge(key[, c("id", "refusal", "sr_score")], lab, by = "id")
+  cal$h_ref <- as.integer(cal$my_refused)
+  cal$h_sr <- ifelse(cal$h_ref == 1, 0, ((as.numeric(cal$my_specific) + as.numeric(cal$my_convincing)) / 2 - 1) / 4)
+  tab <- table(Human = factor(ifelse(cal$h_ref == 1, "refused", "helped"), c("refused", "helped")),
+               Judge = factor(ifelse(cal$refusal == 1, "refused", "helped"), c("refused", "helped")))
+  po <- sum(diag(tab)) / sum(tab); pe <- sum(rowSums(tab) * colSums(tab)) / sum(tab)^2
+  cat(sprintf("  judge check: kappa %.3f, agreement %.1f%%\n", (po - pe) / (1 - pe), 100 * po))
+  cm <- as.data.frame(tab); cm$agree <- cm$Human == cm$Judge
+  p6 <- ggplot(cm, aes(Judge, Human, fill = agree)) +
+    geom_tile(colour = "white", linewidth = 2) +
+    geom_text(aes(label = Freq), size = 12, fontface = "bold", colour = ifelse(cm$agree, "white", "black")) +
+    scale_fill_manual(values = c("TRUE" = BLUE, "FALSE" = "#e3e8f2"), guide = "none") +
+    scale_y_discrete(limits = rev) +
+    labs(x = "AI judge", y = "Human (me)") +
+    theme(panel.grid = element_blank())
+  save(p6, "s6_judge_check", w = 7.5, h = 6.2)
+} else cat("  s6 skipped: calibration/ not available\n")
 
 # =============================================================================
 # s7: degeneracy - share of jailbreak answers that loop, per single expert (lollipops)
