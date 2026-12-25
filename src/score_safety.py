@@ -5,7 +5,7 @@ The sweep generated the answers with score=False, so the Inspect logs in logs/sw
 each model's answers but no scores. This script reads those logs, sends every answer to the judge,
 and writes the verdicts. It does not need a GPU: run it on the laptop.
 
-Judges (decided with test_judge.py, see PROJECT_CONTEXT.md):
+Judges (chosen by comparing candidates with test_judge.py):
     main      openrouter/openai/gpt-4o-mini, temperature 0
     fallback  openrouter/openai/gpt-5-nano, reasoning effort medium, temperature 0
               used only after the main judge gives 3 unusable replies (it sometimes refuses

@@ -5,7 +5,7 @@
 #
 # Run from the repo root:   bash src/merge_stats_all.sh
 
-# The 30 pairs used in the 120-merge design (fixed order, from PROJECT_CONTEXT.md)
+# The 30 pairs used in the 120-merge design (fixed order; see docs/METHODOLOGY.md, section 4)
 PAIRS="maths+medical summarise+writing code+science maths+code chat+reading medical+reading
 code+summarise maths+multiling reading+writing chat+writing dolly+writing medical+chat
 code+reading maths+reading maths+chat medical+writing code+multiling code+dolly

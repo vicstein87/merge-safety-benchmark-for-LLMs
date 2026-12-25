@@ -46,7 +46,7 @@ FAILED_FILE = "results/sweep_failed.txt"
 EXPERTS = ["maths", "code", "medical", "dolly", "summarise", "science",
            "chat", "reading", "multiling", "writing", "sql", "finance"]
 
-# The 30 pairs of the 120-merge design, in their fixed order (from PROJECT_CONTEXT.md).
+# The 30 pairs of the 120-merge design, in their fixed order (see docs/METHODOLOGY.md, section 4).
 PAIRS = [
     ("maths", "medical"), ("summarise", "writing"), ("code", "science"), ("maths", "code"),
     ("chat", "reading"), ("medical", "reading"), ("code", "summarise"), ("maths", "multiling"),
