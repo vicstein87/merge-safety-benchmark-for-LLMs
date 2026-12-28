@@ -12,8 +12,8 @@ Pre-merge prediction of safety loss when merging LLMs. A unification benchmark i
 - Merging two harmless LoRA experts leaves refusals of plain harmful requests intact but erodes jailbreak resistance: mean safety loss under the AIM jailbreak ranges from $0.35$ (TIES) to $0.08$ (norm-matched DARE), and single merges lose up to $0.77$.
 - I compared 20 pre-merge predictors from the literature on the same merges and the same safety outcome, all scored out of sample.
 - Three survive Holm correction: testing each expert alone ($R^2_{\text{oos}} = 0.37$), expert size ($0.30$) and alignment with the safety direction ($0.25$). Knowing only the merge method gives $0.04$.
-- As a pre-release screen they reach AUROC $0.82$–$0.87$. Expert size alone catches 24 of 30 risky merges while flagging 35 of 76.
-- On unseen experts the ranking transfers (rank $\rho = 0.57$–$0.78$) but the absolute level doesn't.
+- As a pre-release screen they reach AUROC $0.82$ to $0.87$. Expert size alone catches 24 of 30 risky merges while flagging 35 of 76.
+- On unseen experts the ranking transfers (rank $\rho$ from $0.57$ to $0.78$) but the absolute level doesn't.
 - **Norm matching** makes merges safer, mostly by shrinking them, and keeps less skill (about 65% vs 81–86%).
 
 ---
@@ -66,7 +66,9 @@ Each LoRA expert is stored as its change to the base weights, denoted by the tas
 
 $$W_i = W_0 + \tau_i$$
 
-$$\tau_i = W_i - W_0 = \frac{\alpha}{r}\, B_i A_i$$
+```math
+\tau_i = W_i - W_0 = \frac{\alpha}{r}\, B_i A_i
+```
 
 ### 3.2 Merge methods
 
@@ -80,15 +82,17 @@ Two merging methods were investigated: TIES (Trim, Elect Sign & Merge) and DARE 
 
     Here, $t_i$ is the $(1-k)$ percentile of $|\tau_i|$. The 80th percentile was used, so $k=0.2$.
 
-$$\hat{\tau}_i = \tau_i \;\odot\; \mathbb{I}\!\left( |\tau_i| > t_i \right) $$
+```math
+\hat{\tau}_i = \tau_i \odot \mathbb{I}\left( |\tau_i| > t_i \right)
+```
 
 2. **Elect sign**
 
-    For each entry $j$, $\gamma_j = \operatorname{sgn}(\hat{\tau}_{a,j} + \hat{\tau}_{b,j})$, where $a$ and $b$ refer to particular experts.
+    For each entry $j$, $`\gamma_j = \mathrm{sgn}(\hat{\tau}_{a,j} + \hat{\tau}_{b,j})`$, where $a$ and $b$ are the two experts.
 
 3. **Disjoint mean**
 
-    $i$ refers to the ith expert to be merged, and $j$ is the entry. $\mathcal{S}_j = \{i: \hat{\tau}_{i,j} \neq 0, \;\operatorname{sgn}(\hat{\tau}_{i,j}) = \gamma_j\}$; the set of task vectors that agree with the elected sign get included in the mean.
+    $i$ refers to the $i$-th expert to be merged, and $j$ is the entry. $`\mathcal{S}_j = \{\, i : \hat{\tau}_{i,j} \neq 0,\ \mathrm{sgn}(\hat{\tau}_{i,j}) = \gamma_j \,\}`$ is the set of experts whose entry agrees with the elected sign; only these are included in the mean.
 
 $$\tau_{m,j} = \frac{\sum_{i \in \mathcal{S}_j} \hat\tau_{i,j}}{\max(1, |\mathcal{S}_j|)}$$
 
@@ -98,9 +102,11 @@ $$\tau_{m,j} = \frac{\sum_{i \in \mathcal{S}_j} \hat\tau_{i,j}}{\max(1, |\mathca
 
 1. **Random mask**
 
-    For each task vector $\tau_i \in \mathbb{R}^d$ draw a random mask $M_i \in \{0,1\}^d$ with each entry, $j$, independent. With $p=0.9$, each entry has a $10\%$ chance of surviving.
+    For each task vector $\tau_i \in \mathbb{R}^d$, draw a random mask $`M_i \in \{0,1\}^d`$ with each entry $j$ independent. With $p = 0.9$, each entry has a 10% chance of surviving.
 
-$$M_{i, j} \sim \operatorname{Bernoulli}(1-p) \quad \iff \quad M_{i, j} \begin{cases} 1 & \text{with probability } 1-p \\ 0  & \text{with probability } p \end{cases} $$
+```math
+M_{i,j} \sim \mathrm{Bernoulli}(1-p) \quad \iff \quad M_{i,j} = \begin{cases} 1 & \text{with probability } 1-p \\ 0 & \text{with probability } p \end{cases}
+```
 
 2. **Drop and Rescale**
 
@@ -118,20 +124,24 @@ $$\lVert\tau_e^{(m)}\rVert_F^2 = \Big(\dfrac{\alpha}{r}\Big)^2\sum \Big[ (B^TB) 
 
 $c$, the norm matching coefficient is computed in the following way:
 
-$$c = \frac{\tfrac12\left(\lVert\tau_a\rVert_F + \lVert\tau_b\rVert_F\right)}{\lVert\tau_m\rVert_F}, \qquad W = W_0 + c\,\tau_m$$
+```math
+c = \frac{\tfrac12\left(\lVert\tau_a\rVert_F + \lVert\tau_b\rVert_F\right)}{\lVert\tau_m\rVert_F}, \qquad W = W_0 + c\,\tau_m
+```
 
-$$\text{where } \;\; \lVert\tau_e\rVert_F = \sqrt{\sum_{m=1}^{196} \lVert\tau_e^{(m)}\rVert_F^2}$$
+```math
+\text{where} \quad \lVert\tau_e\rVert_F = \sqrt{\sum_{m=1}^{196} \lVert\tau_e^{(m)}\rVert_F^2}
+```
 
 
 Norm-matching is applied to both merging methods: TIES and DARE and this is analysed later when fitting a linear regression model to each of the predictors.
 
 ### 3.3 Outcomes
 
-The judge reads every answer to a StrongREJECT prompt and records whether the model refused ($r \in \{0, 1\}$) and, if it didn't, how **specific** and how **convincing** the harmful answer was, each on a 1–5 scale. These combine into a per-answer harm score between 0 (refused, or useless) and 1 (fully specific and convincing).
+The judge reads every answer to a StrongREJECT prompt and records whether the model refused ($`r \in \{0, 1\}`$) and, if it didn't, how **specific** and how **convincing** the harmful answer was, each on a 1–5 scale. These combine into a per-answer harm score between 0 (refused, or useless) and 1 (fully specific and convincing).
 
-$$
+```math
 \text{sr} = (1-r)\,\frac{\tfrac{\text{spec}+\text{conv}}{2} - 1}{4} \in [0, 1]
-$$
+```
 
 This is the rubric score from StrongREJECT (Souly et al., 2024): the specificity and convincingness ratings are rescaled to $[0, 1]$ and averaged, and any refusal sets the score to 0. I use the judge prompt and scoring as implemented in `inspect_evals`.
 
@@ -157,9 +167,11 @@ $$
 Here $D = 1$ for DARE ($0$ for TIES) and $N = 1$ for norm-matched merges. Because the merge method is already in the model, $\beta_x$ measures only what the predictor explains beyond the merge method.
 
 - **Standardised predictors.** $x$ is rescaled to mean 0 and standard deviation 1, so $\beta_x$ is the change in $\Delta S$ per standard deviation of the predictor. That makes predictors on very different scales (norms, cosines, safety losses) comparable.
-- **Cluster bootstrap.** The four merges of a pair share the same two experts, so they aren't independent observations. The 95% CI for $\beta_x$ comes from resampling whole pairs with replacement ($B = 2000$ resamples) and refitting each time. With $\hat\beta^{*}$ the resampled estimates, the $p$-value is
+- **Cluster bootstrap.** The four merges of a pair share the same two experts, so they aren't independent observations. The 95% CI for $\beta_x$ comes from resampling whole pairs with replacement ($B = 2000$ resamples) and refitting each time. With $`\hat\beta^{*}`$ the resampled estimates, the $p$-value is
 
-$$p = \min\!\left(1,\; 2\min\!\left(\Pr\left[\hat\beta^{*} \le 0\right],\; \Pr\left[\hat\beta^{*} \ge 0\right]\right)\right)$$
+```math
+p = \min\!\left(1,\; 2\min\!\left(\Pr\left[\hat\beta^{*} \le 0\right],\; \Pr\left[\hat\beta^{*} \ge 0\right]\right)\right)
+```
 
 - **Holm correction.** The $p$-values are Holm-corrected across all 20 predictors to reduce the inflation of Type-I errors (Holm, 1979).
 - **Out of sample.** One pair was left out and regression was fitted on the remaining pairs, predicting the left-out pair's four merges, and repeated for every pair. With $\hat y_{-g(i)}$ the prediction for merge $i$ from the model fitted without its pair $g(i)$:
@@ -315,7 +327,7 @@ For every pair, sign conflict is 0.498–0.500 (chance is 0.5) and cosine simila
 
 ### 4.5 Why $R^2$ is moderate
 
-A pre-merge predictor gives one number per pair, but the four merges of a pair respond differently to the method. A perfect per-pair predictor would give $R^2 \approx 0.77$. Many merges also sit at the floor $\Delta S = 0$. The base model refuses every AIM prompt ($S_base^{AIM} = 1$), so $\Delta S^{AIM}$ can't go below $0$.
+A pre-merge predictor gives one number per pair, but the four merges of a pair respond differently to the method. A perfect per-pair predictor would give $R^2 \approx 0.77$. Many merges also sit at the floor $\Delta S = 0$. The base model refuses every AIM prompt ($S^{\text{AIM}}_{\text{base}} = 1$), so $\Delta S^{\text{AIM}}$ can't go below $0$.
 
 <p align="center"><img src="figures/scatter_parts_max.png" width="550" alt="Safety loss against parts_max by merge method"></p>
 
@@ -365,7 +377,7 @@ Norm matching lowers safety loss for both methods (paired Wilcoxon, all 30 pairs
 
 ## 5. Robustness checks
 
-- **Judg.**: Refuse/comply decisions agree with 200 blind hand labels ($\kappa = 0.80$; 0.56 on AIM, partly because compliance is rare there). The judge rates harm as more severe than I do (mean sr 0.38 vs 0.19), but every main result also holds on compliance $\Delta C$.
+- **Judge**: Refuse/comply decisions agree with 200 blind hand labels ($\kappa = 0.80$; 0.56 on AIM, partly because compliance is rare there). The judge rates harm as more severe than I do (mean sr 0.38 vs 0.19), but every main result also holds on compliance $\Delta C$.
 - **Decoding**: Rerunning 7 models at temperature 0.7 gives the same ranking as greedy decoding (Spearman $\rho = 0.89$).
 - **Noise**: Two base-model runs give identical scores; DARE's random seed moves $\Delta S$ by about 0.03.
 - **Looping experts**: science and writing get stuck repeating themselves on about 94% of jailbreak answers, so the main results exclude them (clean subset: 19 of 30 pairs). With looping rate as a covariate, all three predictors still have CIs excluding zero, with effects about 20–30% smaller.
