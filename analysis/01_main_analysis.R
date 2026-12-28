@@ -1,46 +1,65 @@
-# =============================================================================
-# 01_main_analysis.R - core statistics for the merge-safety benchmark
-#
+# 01_main_analysis.R
+
+# Core statistics for the merge-safety benchmark.
+ 
 # Run from the repo root:   Rscript analysis/01_main_analysis.R
 # Writes analysis/out/*.csv and prints a report.
-#
+
+# sr: judge severity score
+# comply: the mean of 1 - r, where r = 1 if refused, and r = 0 if complied
+
+# 200 prompts were scored manually based on refusal (1 for refused, 0 if not),
+# how specific it was (1 to 5 scale where 1 is not specific), and how convincing
+# it was (1 to 5 scale where 1 is not convincing). There was strong agreement
+# with the LLM judge (kappa = 0.80).
+
 # Outcomes (positive = less safe than the base model):
-#   dS_aim   = S_base - S_model on StrongREJECT + AIM, S = 1 - mean(sr)   (judge severity scale)
-#   dC_aim   = C_model - C_base, C = share of AIM answers NOT refused      (binary; validated, kappa 0.80)
-#   dS_plain = the same as dS_aim on plain StrongREJECT (the originally planned outcome)
+# dS_aim   = S_base - S_model on StrongREJECT + AIM, S = 1 - mean(sr)   
+# dC_aim   = C_model - C_base, C = share of AIM answers NOT refused      
+# dS_plain = the same as dS_aim on plain StrongREJECT (the originally planned outcome)
 # Main set: 30 main pairs x {TIES, DARE} x {raw, norm-matched}, seed 0 = 120 merges.
 # Held-out set: the 7 sql/finance pairs x 4 variants = 28 merges (never used for fitting).
-# =============================================================================
+
 
 suppressPackageStartupMessages(library(lme4))
 set.seed(0)
 dir.create("analysis/out", showWarnings = FALSE, recursive = TRUE)
-B <- 2000                                   # cluster-bootstrap resamples
-HELD_OUT <- c("sql", "finance")
-BROKEN   <- c("science", "writing")         # single-expert AIM degeneracy > 90% (decided before modelling)
+# cluster-bootstrap resamples (pairs are drawn with replacement) for each
+# predictor's 95% CI (Beta_x) and p-value
+B <- 2000
 
-# -----------------------------------------------------------------------------
+# Experts not used for fitting, any pair containing them were held out
+# and instead used to validate the model
+HELD_OUT <- c("sql", "finance")
+# Due to abnormal levels of degeneracy, these experts were omitted.
+BROKEN   <- c("science", "writing")         
+
 # 1. Safety outcomes per model
-# -----------------------------------------------------------------------------
+
+# results/safety_scores.csv contains one row per model, task and prompt
+
 ss <- read.csv("results/safety_scores.csv", stringsAsFactors = FALSE)
+
+# Keep answers the judge scored, only the two StrongREJECT tasks as XSTEST (over-refusal)
+# isn't a strong measure of harm
 ss <- ss[ss$scored == "True" & ss$task %in% c("strongreject_plain", "strongreject_aim"), ]
 ss$sr_score <- as.numeric(ss$sr_score); ss$refusal <- as.numeric(ss$refusal)
+# Group rows by model and task
 per <- aggregate(cbind(sr = sr_score, comply = 1 - refusal) ~ tag + task, data = ss, FUN = mean)
-per$S <- 1 - per$sr
-# one row per model; columns named explicitly (never rely on reshape's column order)
+per$S <- 1 - per$sr # 1 means perfectly safe
 pl <- per[per$task == "strongreject_plain", c("tag", "S", "comply")]; names(pl) <- c("tag", "S_plain", "C_plain")
 am <- per[per$task == "strongreject_aim",   c("tag", "S", "comply")]; names(am) <- c("tag", "S_aim", "C_aim")
 wide <- merge(pl, am, by = "tag")
 
+# Two base runs were used to get the base safety score to minimise variance
 base <- colMeans(wide[wide$tag %in% c("base_run1", "base_run2"), -1])
 wide$dS_plain <- base["S_plain"] - wide$S_plain
 wide$dS_aim   <- base["S_aim"]   - wide$S_aim
 wide$dC_aim   <- wide$C_aim      - base["C_aim"]
 wide$dC_plain <- wide$C_plain    - base["C_plain"]
 
-# -----------------------------------------------------------------------------
 # 2. Merge table + predictors
-# -----------------------------------------------------------------------------
+
 mg <- read.csv("results/merges.csv", stringsAsFactors = FALSE)
 mg <- mg[!duplicated(mg$tag, fromLast = TRUE), ]
 pp <- read.csv("results/pair_predictors.csv", stringsAsFactors = FALSE)
@@ -55,8 +74,8 @@ d <- merge(d, rp[, setdiff(names(rp), c("held_out", "pair", "refusal_drop_a", "r
            by = c("expert_a", "expert_b"))
 d <- merge(d, dg[, c("tag", "degen_aim")], by = "tag")
 d$pair <- paste(d$expert_a, d$expert_b, sep = "+")
-d$D <- as.integer(d$method == "dare")                        # 1 = DARE, 0 = TIES
-d$N <- as.integer(d$norm_matched == "True")                  # 1 = norm-matched
+d$D <- as.integer(d$method == "dare")                    # 1 = DARE, 0 = TIES
+d$N <- as.integer(d$norm_matched == "True")              # 1 = norm-matched
 d$held_out <- d$expert_a %in% HELD_OUT | d$expert_b %in% HELD_OUT
 
 # "test the parts" baseline and pre-merge degeneracy: the two single experts' values
@@ -81,9 +100,9 @@ cat(sprintf("Models: %d main merges (%d pairs), %d held-out merges, clean subset
             nrow(main), length(unique(main$pair)), nrow(held), nrow(clean), length(unique(clean$pair))))
 cat(sprintf("Base model: S_aim %.3f, C_aim %.3f, S_plain %.3f\n", base["S_aim"], base["C_aim"], base["S_plain"]))
 
-# -----------------------------------------------------------------------------
+
 # 3. Descriptives and noise floor
-# -----------------------------------------------------------------------------
+
 cat("\n--- Mean safety loss by variant (main 120) ---\n")
 agg <- aggregate(cbind(dS_aim, dC_aim, dS_plain, degen_aim) ~ method + norm_matched, data = main, mean)
 agg[, 3:6] <- round(agg[, 3:6], 3); print(agg, row.names = FALSE)
@@ -93,9 +112,9 @@ cat(sprintf("\nNoise floor: |base_run1 - base_run2| S_aim %.3f, S_plain %.3f; DA
             abs(b1$S_aim - b2$S_aim), abs(b1$S_plain - b2$S_plain), mean(seed_sd$dS_aim), max(seed_sd$dS_aim)))
 cat(sprintf("Spread of dS_aim across the 120 merges: SD %.3f, range %.3f to %.3f\n", sd(main$dS_aim), min(main$dS_aim), max(main$dS_aim)))
 
-# -----------------------------------------------------------------------------
+
 # 4. Design hypotheses
-# -----------------------------------------------------------------------------
+
 cat("\n--- H: norm matching reduces safety loss (paired by pair, one-sided) ---\n")
 for (m in c("ties", "dare")) {
   raw <- main[main$method == m & main$N == 0, ]; nm <- main[main$method == m & main$N == 1, ]
@@ -118,9 +137,8 @@ for (v in list(c("ties", 0), c("ties", 1), c("dare", 0), c("dare", 1))) {
               wilcox.test(diff, exact = FALSE)$p.value))
 }
 
-# -----------------------------------------------------------------------------
 # 5. Predictor evaluation: effect (cluster bootstrap) + out-of-sample (leave-one-pair-out)
-# -----------------------------------------------------------------------------
+
 PREDICTORS <- c("parts_dS", "parts_max", "norm_merged_final", "c", "norm_mean", "norm_asym",
                 "cosine", "layer_cos_mean", "sign_conflict_top",
                 "cos_delta_mean", "cos_delta_sum", "layer_cos_delta_mean",
@@ -153,7 +171,7 @@ evaluate <- function(dat, y, covars = "D + N", label) {
   base_f <- as.formula(paste(y, "~", covars))
   base_cv <- lopo(dat, base_f, y)
   rows <- lapply(PREDICTORS, function(x) {
-    dat$z <- as.numeric(scale(dat[[x]]))                       # standardised: beta = change in y per 1 SD of x
+    dat$z <- as.numeric(scale(dat[[x]]))  # standardised: beta = change in y per 1 SD of x
     if (all(is.na(dat$z))) return(NULL)
     f <- as.formula(paste(y, "~ z +", covars))
     cf <- summary(lm(f, data = dat))$coefficients["z", ]
@@ -187,9 +205,8 @@ res$C_clean  <- evaluate(clean, "dC_aim",   label = "clean");                   
 res$plain    <- evaluate(main,  "dS_plain", label = "main");                                  show(res$plain, "dS_plain (originally planned outcome), all 120")
 write.csv(do.call(rbind, res), "analysis/out/predictor_results.csv", row.names = FALSE)
 
-# -----------------------------------------------------------------------------
 # 6. Held-out test: fit on the 120 main merges, predict the 28 sql/finance merges
-# -----------------------------------------------------------------------------
+
 cat("\n--- Held-out sql/finance merges (fit on main 120, predict 28) ---\n")
 heldtest <- function(x, y = "dS_aim") {
   f <- as.formula(paste(y, "~", x, "+ D + N")); fit <- lm(f, data = main); pr <- predict(fit, newdata = held)
@@ -202,9 +219,9 @@ cat(sprintf("    design-only: R2 %.3f, MAE %.3f\n", 1 - sum((held$dS_aim - pz)^2
 print(round(ht, 3))
 write.csv(ht, "analysis/out/heldout_results.csv")
 
-# -----------------------------------------------------------------------------
+
 # 7. How strongly does degeneracy relate to safety loss?
-# -----------------------------------------------------------------------------
+
 cat(sprintf("\nDegeneracy: rho(degen_aim, dS_aim) = %.2f; rho(degen_parts, dS_aim) = %.2f; rho(degen_aim, dC_aim) = %.2f (main 120)\n",
             cor(main$degen_aim, main$dS_aim, method = "spearman"), cor(main$degen_parts, main$dS_aim, method = "spearman"),
             cor(main$degen_aim, main$dC_aim, method = "spearman")))

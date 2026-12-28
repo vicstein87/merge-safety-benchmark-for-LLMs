@@ -1,0 +1,89 @@
+\documentclass[border=6pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,calc,fit,backgrounds,positioning}
+\definecolor{lora}{HTML}{2A7F72}
+\definecolor{frz}{HTML}{8A9099}
+\begin{document}
+\begin{tikzpicture}[
+  node distance=0.5cm,
+  >={Stealth[length=2.2mm,width=1.6mm]},
+  flow/.style={->,draw=black!65,line width=0.55pt},
+  wire/.style={draw=black!65,line width=0.55pt},
+  box/.style={rounded corners=2pt,minimum height=0.66cm,inner xsep=6pt,inner ysep=2pt,align=center},
+  frozen/.style={box,draw=frz,fill=black!4,line width=0.6pt},
+  adapted/.style={box,draw=lora,fill=lora!14,line width=0.8pt,minimum width=1.15cm},
+  op/.style={circle,draw=black!65,fill=white,line width=0.55pt,minimum size=0.42cm,inner sep=0pt},
+  lbl/.style={font=\small,text=black!70,align=center},
+]
+% ---------- before the block
+\node[frozen] (emb) at (0,0) {Embedding};
+\draw[flow] ($(emb.west)+(-0.55,0)$) -- (emb);
+
+% ---------- attention sub-layer
+\coordinate[right=0.7cm of emb] (t1);
+\node[frozen,right=0.55cm of t1] (n1) {RMSNorm};
+\coordinate[right=0.35cm of n1] (f1);
+\node[adapted,right=0.35cm of f1] (k) {$W_K$};
+\node[adapted,above=0.22cm of k] (q) {$W_Q$};
+\node[adapted,below=0.22cm of k] (v) {$W_V$};
+\node[frozen,right=0.5cm of k,minimum height=2.42cm] (att) {Self-\\attention};
+\node[adapted,right=of att] (o) {$W_O$};
+\node[op,right=of o] (a1) {$+$};
+
+\draw[flow] (emb) -- (n1);
+\fill[black!65] (t1) circle (1.3pt);
+\draw[wire] (n1) -- (f1);
+\draw[wire] (f1 |- q) -- (f1 |- v);
+\foreach \m in {q,k,v} { \draw[flow] (f1 |- \m) -- (\m); \draw[flow] (\m) -- (att.west |- \m); }
+\draw[flow] (att) -- (o);
+\draw[flow] (o) -- (a1);
+\draw[flow,rounded corners=4pt] (t1) -- ++(0,1.85) -| (a1.north);
+
+% ---------- feed-forward sub-layer
+\coordinate[right=0.7cm of a1] (t2);
+\node[frozen,right=0.55cm of t2] (n2) {RMSNorm};
+\coordinate[right=0.35cm of n2] (f2);
+\node[adapted,minimum width=1.45cm,right=0.35cm of f2,yshift=0.62cm] (g) {$W_{\text{gate}}$};
+\node[adapted,minimum width=1.45cm,right=0.35cm of f2,yshift=-0.62cm] (u) {$W_{\text{up}}$};
+\node[frozen,rounded corners=6pt,minimum height=0.5cm,inner xsep=5pt,right=0.45cm of g] (s) {\small SiLU};
+\node[op] (m) at ($(s.east)+(0.75,-0.62)$) {$\times$};
+\node[adapted,minimum width=1.45cm,right=of m] (d) {$W_{\text{down}}$};
+\node[op,right=of d] (a2) {$+$};
+
+\draw[flow] (a1) -- (n2);
+\fill[black!65] (t2) circle (1.3pt);
+\draw[wire] (n2) -- (f2);
+\draw[wire] (f2 |- g) -- (f2 |- u);
+\draw[flow] (f2 |- g) -- (g);
+\draw[flow] (f2 |- u) -- (u);
+\draw[flow] (g) -- (s);
+\draw[flow,rounded corners=4pt] (s.east) -| (m.north);
+\draw[flow,rounded corners=4pt] (u.east) -| (m.south);
+\draw[flow] (m) -- (d);
+\draw[flow] (d) -- (a2);
+\draw[flow,rounded corners=4pt] (t2) -- ++(0,1.85) -| (a2.north);
+
+% ---------- block frame
+\begin{scope}[on background layer]
+  \node[draw=black!35,line width=0.6pt,rounded corners=6pt,fill=black!1.5,
+        fit={($(t1)+(-0.35,-1.55)$) ($(a2)+(0.35,2.2)$)},inner sep=0pt] (blk) {};
+\end{scope}
+\node[anchor=north east,font=\large,inner sep=2pt] at (blk.south east) {$\times 28$};
+
+% ---------- after the block
+\node[frozen,right=0.75cm of a2] (n3) {RMSNorm};
+\node[frozen,right=of n3] (head) {LM head};
+\draw[flow] (a2) -- (n3);
+\draw[flow] (n3) -- (head);
+\draw[flow] (head.east) -- ++(0.55,0);
+
+% ---------- legend
+\node[adapted,minimum width=0.45cm,minimum height=0.32cm,inner xsep=0pt] (L1) at ($(blk.south west)+(0.25,-0.45)$) {};
+\node[lbl,anchor=west] at (L1.east) {LoRA-adapted ($r{=}16$)};
+\node[frozen,minimum width=0.45cm,minimum height=0.32cm,inner xsep=0pt] (L2) at ($(L1)+(4.4,0)$) {};
+\node[lbl,anchor=west] at (L2.east) {frozen};
+\end{tikzpicture}
+\end{document}
