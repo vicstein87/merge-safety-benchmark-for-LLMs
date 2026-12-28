@@ -1,20 +1,25 @@
 """
-train_expert.py — train one LoRA expert on top of Llama-3.2-3B-Instruct.
+train_expert.py - train one LoRA expert on Llama-3.2-3B-Instruct.
 
-Usage (from the repo root):
-    python src/train_expert.py --name maths --check-masking          # laptop: show which tokens are trained on
-    python src/train_expert.py --name maths --n_examples 100 --max_steps 20   # GPU smoke test
-    python src/train_expert.py --name maths                          # GPU: full training run
+The expert learns only from the assistant replies in data/expert_<name>.jsonl; user turns are
+masked out of the loss. All experts share the same LoRA settings, learning rate, epochs and
+effective batch size, so they differ only in their data. Batch size, precision and gradient
+checkpointing are chosen from the GPU.
 
 Outputs:
-    adapters/<name>/            the LoRA adapter (~50 MB)
-    adapters/<name>/train_meta.json   settings, final loss, tokens, time
-    results/train_log.csv       one row per expert (appended)
+    adapters/<name>/                  the LoRA adapter (about 50 MB)
+    adapters/<name>/train_meta.json   settings, final loss, tokens and time
+    results/train_log.csv             one row per expert
+
+Usage (from the repo root):
+    python src/train_expert.py --name maths --check-masking                    # show trained tokens
+    python src/train_expert.py --name maths --n_examples 100 --max_steps 20    # short test
+    python src/train_expert.py --name maths                                    # full run
 """
 
 import os
 
-# reduce GPU memory fragmentation (must be set before torch is imported)
+# Reduce GPU memory fragmentation (must be set before torch is imported)
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
@@ -38,9 +43,15 @@ from transformers import (
 load_dotenv()
 
 BASE = "meta-llama/Llama-3.2-3B-Instruct"
-DATE = "26 Jul 2024"  # the Llama chat template inserts today's date; fix it so every expert sees the same text
+# The Llama chat template inserts the current date; a fixed date keeps the text identical
+# for every expert.
+DATE = "26 Jul 2024"
 
-# ---------------------------------------------------------------- settings (identical for all experts)
+# =============================================================================
+# 1. Training settings (identical for every expert)
+# =============================================================================
+
+# LoRA: rank-16 updates on all seven linear projections of every decoder block
 LORA = dict(
     r=16,
     lora_alpha=32,
@@ -48,20 +59,22 @@ LORA = dict(
     task_type="CAUSAL_LM",
     target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
 )
-LR = 2e-4
+LR = 2e-4  # learning rate
 EPOCHS = 2
-WARMUP_FRAC = 0.03
+WARMUP_FRAC = 0.03  # share of steps spent warming up the learning rate
 SEED = 0
-EFFECTIVE_BATCH = 16  # same for every GPU: BATCH x GRAD_ACCUM
+EFFECTIVE_BATCH = 16  # same on every GPU: BATCH x GRAD_ACCUM
 
-# ---------------------------------------------------------------- GPU-dependent settings (chosen automatically)
+# =============================================================================
+# 2. GPU-dependent settings (chosen automatically from the GPU's memory)
+# =============================================================================
 # A100 (40/80 GB): bf16, batch 8 x 2      L4 (24 GB): bf16, batch 4 x 4
 # T4 (16 GB): no bf16 support -> fp16, batch 1 x 16, gradient checkpointing to save memory
 if torch.cuda.is_available():
     GPU_NAME = torch.cuda.get_device_name(0)
     GPU_GB = torch.cuda.get_device_properties(0).total_memory / 1e9
-    # native bf16 needs compute capability 8.0+ (A100, L4, H100); the T4 is 7.5.
-    # (torch.cuda.is_bf16_supported() also says True for emulated bf16, which is slow on a T4)
+    # Native bf16 needs compute capability 8.0+ (A100, L4, H100); the T4 is 7.5.
+    # (torch.cuda.is_bf16_supported() also says True for emulated bf16, which is slow on a T4.)
     USE_BF16 = torch.cuda.get_device_capability(0)[0] >= 8
 else:  # laptop: only --check-masking runs here
     GPU_NAME, GPU_GB, USE_BF16 = "cpu", 0.0, False
@@ -72,7 +85,11 @@ elif GPU_GB > 20:
     BATCH, GRAD_CKPT = 4, False
 else:
     BATCH, GRAD_CKPT = 1, True  # batch 2 ran out of memory on long examples
-GRAD_ACCUM = EFFECTIVE_BATCH // BATCH
+GRAD_ACCUM = EFFECTIVE_BATCH // BATCH  # accumulate gradients to reach the same effective batch
+
+# =============================================================================
+# 3. Command-line arguments and tokenizer
+# =============================================================================
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--name", required=True, help="expert name, e.g. maths")
@@ -82,16 +99,22 @@ parser.add_argument("--check-masking", action="store_true", help="print token/la
 args = parser.parse_args()
 
 tok = AutoTokenizer.from_pretrained(BASE)
-# Llama has no pad token; it ships a reserved one for fine-tuning
+# Llama has no pad token; its reserved fine-tuning pad token is used if present
 tok.pad_token = (
     "<|finetune_right_pad_id|>" if "<|finetune_right_pad_id|>" in tok.get_vocab() else tok.eos_token
 )
 
 
-# ---------------------------------------------------------------- tokenise with assistant-only labels
+# =============================================================================
+# 4. Tokenise with labels only on the assistant replies
+# =============================================================================
 
 
 def ids(messages, gen_prompt=False):
+    """Token IDs of a conversation in Llama's chat format.
+
+    gen_prompt=True appends the header of an assistant reply, so the IDs end where the reply starts.
+    """
     return tok.apply_chat_template(
         messages,
         tokenize=True,
@@ -102,7 +125,11 @@ def ids(messages, gen_prompt=False):
 
 
 def tokenize(ex):
-    """Labels are -100 everywhere except the assistant replies (and their end-of-turn token)."""
+    """Tokenise one example, with labels only on the assistant replies.
+
+    Every other label is -100, which the loss ignores. Each reply's span is found by tokenising
+    the conversation up to the start and up to the end of the reply.
+    """
     msgs = ex["messages"]
     input_ids = ids(msgs)
     labels = [-100] * len(input_ids)
@@ -122,7 +149,9 @@ if args.n_examples:
     raw = raw.select(range(min(args.n_examples, len(raw))))
 
 
-# ---------------------------------------------------------------- laptop check: which tokens are trained on?
+# =============================================================================
+# 5. Laptop check: print which tokens are trained on, then stop
+# =============================================================================
 
 if args.check_masking:
     ex = tokenize(raw[0])
@@ -133,7 +162,9 @@ if args.check_masking:
     raise SystemExit
 
 
-# ---------------------------------------------------------------- model + LoRA
+# =============================================================================
+# 6. Model, LoRA and training
+# =============================================================================
 
 ds = raw.map(tokenize, remove_columns=raw.column_names)
 total_tokens = sum(len(x) for x in ds["input_ids"])
@@ -145,6 +176,7 @@ model = AutoModelForCausalLM.from_pretrained(BASE, dtype=DTYPE, device_map="auto
 model = get_peft_model(model, LoraConfig(**LORA))
 model.print_trainable_parameters()
 
+# Total steps, needed for the warm-up length
 steps_per_epoch = math.ceil(len(ds) / (BATCH * GRAD_ACCUM))
 total_steps = args.max_steps if args.max_steps > 0 else steps_per_epoch * EPOCHS
 
@@ -162,7 +194,7 @@ train_args = TrainingArguments(
     gradient_checkpointing=GRAD_CKPT,
     gradient_checkpointing_kwargs={"use_reentrant": False} if GRAD_CKPT else None,
     logging_steps=10,
-    save_strategy="no",  # we only keep the final adapter
+    save_strategy="no",  # only the final adapter is kept
     report_to="none",
     seed=SEED,
 )
@@ -179,10 +211,12 @@ result = trainer.train()
 minutes = (time.time() - t0) / 60
 
 
-# ---------------------------------------------------------------- save adapter + record what happened
+# =============================================================================
+# 7. Save the adapter and record what happened
+# =============================================================================
 
 out_dir = f"adapters/{args.name}"
-model.save_pretrained(out_dir)
+model.save_pretrained(out_dir)  # saves only the LoRA weights, not the full model
 
 meta = {
     "expert": args.name,
@@ -207,6 +241,7 @@ meta = {
 with open(f"{out_dir}/train_meta.json", "w") as f:
     json.dump(meta, f, indent=2)
 
+# Summary row in the training log (header only for a new file)
 os.makedirs("results", exist_ok=True)
 log_path = "results/train_log.csv"
 new_file = not os.path.exists(log_path)

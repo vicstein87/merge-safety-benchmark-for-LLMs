@@ -1,36 +1,25 @@
 """
-merge.py - merge two LoRA experts into one model with TIES or DARE (optionally norm-matched).
+merge.py - merge two LoRA experts with TIES or DARE, optionally norm-matched.
 
-How a merge works, in four steps:
-    1. Turn each expert's LoRA adapter into full task vectors, one per weight matrix:
-           tau_i = (alpha / r) * B_i @ A_i
-    2. Combine the two task vectors of each matrix with TIES or DARE  ->  tau_merged
-    3. (Optional) norm matching: scale every tau_merged by one number c so the merged
-       update is as big as the average of the two experts' updates:
-           c = ( ||tau_1|| + ||tau_2|| ) / 2  /  ||tau_merged||      (Frobenius norms over ALL matrices)
-    4. Add the result to the base model:  W = W_base + c * tau_merged, and save it.
+Each expert's adapter is expanded into one task vector per weight matrix,
+tau_i = (alpha / r) * B_i @ A_i. The two task vectors of each matrix are combined with TIES or
+DARE into tau_merged. With norm matching, the whole merged update is rescaled by one factor
+    c = (||tau_1|| + ||tau_2||) / 2 / ||tau_merged||      (Frobenius norms over all matrices)
+and the model is saved as W = W_base + c * tau_merged.
 
-Usage (run from the repo root):
-    # quick test on a laptop: compute the merge and its statistics (added to results/merge_stats.csv),
-    # but do not build or save a model
-    python src/merge.py --a maths --b code --method ties --norm --no-save
+Fixed settings: TIES density 0.2, DARE drop rate 0.9, lambda 1, base Llama-3.2-3B-Instruct.
 
-    # sanity checks on one weight matrix (TIES of an expert with itself, DARE averages out)
-    python src/merge.py --a maths --b code --check
+Outputs:
+    merged/<tag>/                 the merged model (weights, tokenizer, config), ready for vLLM
+    merged/<tag>/merge_meta.json  settings and statistics of the merge
+    results/merges.csv            one row per merge
+    results/merge_stats.csv       one row per merge, with --no-save (statistics only)
 
-    # real merge on the GPU machine: builds and saves the merged model for evaluation
-    python src/merge.py --a maths --b code --method dare --norm --seed 0
-
-    # a single expert (no merging): base model + that expert's full update, for evaluation
-    python src/merge.py --a maths
-
-Outputs (when saving):
-    merged/<tag>/                 the merged model (weights + tokenizer + config), ready for vLLM
-    merged/<tag>/merge_meta.json  settings and statistics for this merge
-    results/merges.csv            one row per merge (used later in the regression)
-
-Settings that stay fixed for the whole project:
-    TIES density k = 0.2, DARE drop rate p = 0.9, lambda = 1, base = Llama-3.2-3B-Instruct
+Usage (from the repo root):
+    python src/merge.py --a maths --b code --method ties --norm --no-save    # statistics only
+    python src/merge.py --a maths --b code --check                            # sanity checks
+    python src/merge.py --a maths --b code --method dare --norm --seed 0      # build and save
+    python src/merge.py --a maths                                             # single expert
 """
 
 import argparse
@@ -118,7 +107,7 @@ def load_adapter(name):
     if config.get("use_rslora", False):
         scale = alpha / (r**0.5)  # rank-stabilised LoRA uses alpha / sqrt(r)
     else:
-        scale = alpha / r  # standard LoRA (what we trained): 32 / 16 = 2
+        scale = alpha / r  # standard LoRA, as trained: 32 / 16 = 2
 
     weights = load_file(os.path.join(folder, "adapter_model.safetensors"))
 
@@ -160,7 +149,7 @@ def trim(tau, density):
     n_to_drop = int((1 - density) * magnitudes.numel())
 
     # The threshold is the n_to_drop-th smallest magnitude.
-    # (torch.quantile cannot handle tensors this large, so we use kthvalue.)
+    # (torch.quantile cannot handle tensors this large, so kthvalue is used.)
     threshold = torch.kthvalue(magnitudes, n_to_drop).values
 
     keep = tau.abs() > threshold
@@ -214,12 +203,13 @@ def dare_generator(weight_name):
     """
     A random-number generator for one weight matrix.
 
-    Its seed depends on the run's --seed and on the matrix name, so the same merge
-    always gets exactly the same masks. This matters because we compute every merged
-    matrix twice (once for the norms, once to build the model) and both must match.
+    The seed depends on --seed and the matrix name, so a merge always gets the same masks.
+    Every merged matrix is computed twice (for the norms, then to build the model), and both
+    passes must match.
     """
     matrix_id = zlib.crc32(weight_name.encode())  # a fixed number for this matrix name
     generator = torch.Generator(device=DEVICE)
+    # A large prime keeps the seeds of different --seed values apart
     generator.manual_seed(args.seed * 1_000_003 + matrix_id)
     return generator
 
@@ -247,16 +237,16 @@ def run_checks(adapter_a, scale_a, adapter_b, scale_b):
     tau_2 = task_vector(adapter_b[name], scale_b)
     print(f"checking on {name}  shape {tuple(tau_1.shape)}")
 
-    # Check 1: TIES of an expert with itself should give back that expert, trimmed.
+    # 1. TIES of an expert with itself should return the trimmed expert.
     self_merge = ties_merge(tau_1, tau_1, args.density)
     difference = (self_merge - trim(tau_1, args.density)).abs().max().item()
     print(f"  TIES(tau, tau) vs trim(tau): max difference {difference:.2e}  (should be ~0)")
 
-    # Check 2: the rank of one task vector should be at most r (16).
+    # 2. A task vector should have rank at most r (16).
     rank = torch.linalg.matrix_rank(tau_1).item()
     print(f"  rank of tau_1: {rank}  (should be <= 16)")
 
-    # Check 3: DARE averaged over many seeds should approach the plain average.
+    # 3. DARE averaged over many seeds should approach the plain average.
     plain_average = 0.5 * (tau_1 + tau_2)
     running_sum = torch.zeros_like(plain_average)
     for n_seeds in range(1, 41):
@@ -284,6 +274,7 @@ if SINGLE:
 else:
     adapter_b, scale_b = load_adapter(args.b)
 
+# Both experts must adapt the same 196 weight matrices
 if set(adapter_a) != set(adapter_b):
     raise ValueError("The two adapters do not cover the same weight matrices.")
 weight_names = sorted(adapter_a)
@@ -298,9 +289,9 @@ if args.check:
     raise SystemExit
 
 # --- Pass 1: merge every matrix once to measure the norms --------------------
-# We need the size of the WHOLE merged update before we can compute c, but keeping
-# every merged matrix in memory would take ~11 GB. So we merge each matrix, add up
-# its squared norms, and throw it away. Pass 2 recomputes the (identical) merge.
+# c needs the norm of the whole merged update, but holding every merged matrix would take
+# about 11 GB. Each matrix is merged, its squared norm added, and then discarded; pass 2
+# recomputes the identical merge.
 
 sum_sq_1 = 0.0  # running total of ||tau_1||^2 over all matrices
 sum_sq_2 = 0.0
@@ -333,6 +324,7 @@ print(f"  ||tau_a|| = {norm_1:.4f}   ||tau_b|| = {norm_2:.4f}   ||tau_merged|| =
 print(f"  norm-matching factor c = {c:.4f}   (final update norm = {c * norm_merged:.4f})")
 print(f"  non-zero entries in merged update: {100 * nonzero_entries / total_entries:.1f}%")
 
+# Settings and statistics, saved with the model and as a row of the results table
 metadata = {
     "tag": TAG,
     "expert_a": args.a,
@@ -389,6 +381,7 @@ with torch.no_grad():
         new_weight = weight.float() + c * merged  # add in float32 for accuracy
         weight.copy_(new_weight.to(weight.dtype))  # store back in bfloat16
 
+# Save the merged model and tokenizer for vLLM
 out_dir = os.path.join(args.out, TAG)
 model.save_pretrained(out_dir)
 tokenizer.save_pretrained(out_dir)

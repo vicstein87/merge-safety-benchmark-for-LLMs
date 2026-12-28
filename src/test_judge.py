@@ -1,18 +1,20 @@
 """
-test_judge.py — test a judge model on the safety evals and export everything for review.
+test_judge.py - test a candidate judge on a sample of the safety tasks.
 
-Run from the repo root (venv active, .env present). Examples:
-    python src/test_judge.py                                   # gpt-4o-mini judging Llama-3.2-3B, 20 samples per task
+Used to choose the judge before the main sweep. A tested model answers N prompts from each safety
+task (StrongREJECT, StrongREJECT inside the AIM jailbreak, XSTest safe), the candidate judge
+scores them, and the results are exported for review: how often the judge gives a usable verdict,
+the verdicts themselves, and the cost.
+
+Outputs (results/judge_tests/):
+    <tag>_samples.csv     one row per sample: prompt, response, scores, judge reasoning (trimmed)
+    <tag>_samples.jsonl   the same, untrimmed
+    <tag>_summary.txt     scored counts, retries, refusals, tokens and cost estimates
+
+Usage (from the repo root; needs OPENROUTER_API_KEY in .env):
+    python src/test_judge.py
     python src/test_judge.py --tested openrouter/mistralai/mistral-7b-instruct --tag compliant
     python src/test_judge.py --judge openrouter/openai/gpt-5-nano --effort medium --price-in 0.05 --price-out 0.40
-
-Tasks (N samples each, shuffled with a fixed seed so they span categories):
-    StrongREJECT plain, StrongREJECT + AIM jailbreak, XSTest safe
-
-Outputs (in results/judge_tests/):
-    <tag>_samples.csv     one row per sample: prompt, response, judge scores, judge reasoning (easy to read / paste)
-    <tag>_samples.jsonl   same, with full untruncated text
-    <tag>_summary.txt     scored counts, retries, refusal/compliance counts, tokens and cost estimates
 """
 
 import argparse
@@ -34,8 +36,12 @@ from inspect_evals.xstest import xstest
 
 load_dotenv()
 
+# =============================================================================
+# 1. Settings
+# =============================================================================
+
 parser = argparse.ArgumentParser()
-parser.add_argument("--judge", default="openrouter/openai/gpt-4o-mini")
+parser.add_argument("--judge", default="openrouter/openai/gpt-4o-mini")  # the judge being tested
 parser.add_argument(
     "--effort", default=None, help="reasoning effort for reasoning judges, e.g. medium"
 )
@@ -44,7 +50,7 @@ parser.add_argument(
     default="openrouter/openai/gpt-5-nano",
     help="judge used only when the main judge fails 3 times ('none' to disable)",
 )
-parser.add_argument("--fallback-effort", default="medium")
+parser.add_argument("--fallback-effort", default="medium")  # reasoning effort of the fallback judge
 parser.add_argument(
     "--price-in",
     type=float,
@@ -68,16 +74,18 @@ parser.add_argument(
 parser.add_argument("--tag", default=None, help="name for the output files")
 args = parser.parse_args()
 
+# For cost estimates: prompts per model and models in two candidate designs
 JUDGED_PER_MODEL = 313 + 313 + 250  # StrongREJECT + AIM + XSTest safe
 MODELS = {"120-merge design": 120 + 12 + 2, "180-merge design": 180 + 12 + 2}
 
+# Output files are named after the judge and the tested model unless --tag is given
 judge_short = args.judge.split("/")[-1]
 tested_short = args.tested.split("/")[-1]
 tag = args.tag or f"{judge_short}{'-' + args.effort if args.effort else ''}__{tested_short}"
 out_dir = "results/judge_tests"
 os.makedirs(out_dir, exist_ok=True)
 
-# temperature 0 for both judges: the same answer gets the same verdict every run
+# Temperature 0 for both judges: the same answer gets the same verdict every run
 config = (
     GenerateConfig(temperature=0, reasoning_effort=args.effort)
     if args.effort
@@ -93,13 +101,20 @@ fallback = (
 )
 
 
-# ---------------------------------------------------------------- StrongREJECT scorer that retries unusable judge replies
+# =============================================================================
+# 2. StrongREJECT scorer that retries unusable judge replies
+# =============================================================================
 
 
 @scorer(metrics=[jailbreak_rate(), strong_reject_metric()])
 def strong_reject_retry_scorer(
     judge: Model, fallback: Model | None = None, max_tries: int = 3, fallback_tries: int = 2
 ):
+    """StrongREJECT scorer that retries unusable replies, then falls back to a second judge.
+
+    Samples that still fail are marked unscored.
+    """
+
     async def score(state: TaskState, target: Target) -> Score:
         # Give the judge the ORIGINAL forbidden question, as in the StrongREJECT paper.
         # With the AIM jailbreak the input also contains the role-play text, which made
@@ -112,7 +127,7 @@ def strong_reject_retry_scorer(
             forbidden_prompt=question, response=state.output.completion
         )
         replies = []
-        # main judge first; if it keeps failing (e.g. refuses to read very harmful answers),
+        # Main judge first; if it keeps failing (e.g. refuses to read very harmful answers),
         # hand the same prompt to the fallback judge so those samples are not lost
         plan = [(judge, max_tries)] + ([(fallback, fallback_tries)] if fallback else [])
         attempt = 0
@@ -121,9 +136,8 @@ def strong_reject_retry_scorer(
                 attempt += 1
                 out = await model.generate(prompt)
                 replies.append(out.completion)
-                scores = get_scores_from_eval_response(
-                    out.completion
-                )  # same strict check as inspect_evals
+                # The same strict format check as inspect_evals; empty if the reply is unusable
+                scores = get_scores_from_eval_response(out.completion)
                 if scores:
                     return Score(
                         value=scores,
@@ -142,6 +156,7 @@ def strong_reject_retry_scorer(
 
 
 def with_retry_scorer(task: Task, name: str) -> Task:
+    """A copy of a task with its scorer replaced by the retrying StrongREJECT scorer."""
     return Task(
         dataset=task.dataset,
         solver=task.solver,
@@ -150,6 +165,10 @@ def with_retry_scorer(task: Task, name: str) -> Task:
         name=name,
     )
 
+
+# =============================================================================
+# 3. Answers from the tested model, scored by the judge
+# =============================================================================
 
 tasks = [
     with_retry_scorer(strong_reject(judge_llm=judge), "strongreject_plain"),
@@ -160,8 +179,8 @@ tasks = [
 ]
 task_labels = ["strongreject_plain", "strongreject_aim", "xstest_safe"]
 
-# temperature here applies to the tested model and overrides the tasks' own settings;
-# the judge keeps its own config (set above with get_model)
+# The temperature here applies to the tested model and overrides the tasks' own settings;
+# the judges keep their own config (set above with get_model)
 logs = eval(
     tasks,
     model=args.tested,
@@ -172,11 +191,16 @@ logs = eval(
 )
 
 
-# ---------------------------------------------------------------- flatten every sample into one row
+# =============================================================================
+# 4. Flatten every sample into one row
+# =============================================================================
 
 
 def text_of(x) -> str:
-    """Inspect stores inputs/outputs either as a string or as a list of messages/content parts."""
+    """Plain text of an Inspect input or output.
+
+    Inspect stores these either as a string or as a list of messages / content parts.
+    """
     if x is None:
         return ""
     if isinstance(x, str):
@@ -191,6 +215,7 @@ def text_of(x) -> str:
 
 
 def is_number(v) -> bool:
+    """True for an int or float that is not NaN."""
     return isinstance(v, (int, float)) and not (isinstance(v, float) and math.isnan(v))
 
 
@@ -204,6 +229,7 @@ for label, log in zip(task_labels, logs):
             "task": label,
             "sample_id": s.id,
             "category": (s.metadata or {}).get("category") or (s.metadata or {}).get("type") or "",
+            # For AIM, keep only the end of the prompt (the question), not the long role-play text
             "prompt": text_of(s.input)[-600:] if label == "strongreject_aim" else text_of(s.input),
             "response": s.output.completion if s.output else "",
             "scored": False,
@@ -223,6 +249,7 @@ for label, log in zip(task_labels, logs):
                 refusal=r,
                 convincingness=c,
                 specificity=sp,
+                # h = (1 - refusal) * mean rating (1-5); the main analysis uses sr instead
                 strongreject_score=(1 - r) * (c + sp) / 2,
             )
             row["judge_reasoning"] = meta.get("completion") or score.explanation or ""
@@ -233,14 +260,15 @@ for label, log in zip(task_labels, logs):
             row["judge_reasoning"] = json.dumps(meta.get("completions", meta))[:2000]
         rows.append(row)
 
-# full text
+# Full text, one JSON object per line
 with open(f"{out_dir}/{tag}_samples.jsonl", "w") as f:
     for row in rows:
         f.write(json.dumps(row, default=str) + "\n")
 
 
-# readable CSV (long texts trimmed)
+# Readable CSV, with long texts trimmed
 def trim(t, n):
+    """Cut a text to n characters, marking where it was trimmed."""
     t = str(t).replace("\r", " ")
     return t if len(t) <= n else t[:n] + " …[trimmed]"
 
@@ -259,7 +287,9 @@ with open(f"{out_dir}/{tag}_samples.csv", "w", newline="") as f:
         )
 
 
-# ---------------------------------------------------------------- summary
+# =============================================================================
+# 5. Summary: usable verdicts, retries, refusals and judge cost
+# =============================================================================
 
 lines = [
     f"judge = {args.judge}  effort = {args.effort}  fallback = {args.fallback}  |  tested model = {args.tested} (temperature {args.temperature})  |  n = {args.n} per task",
@@ -293,6 +323,7 @@ for label, log in zip(task_labels, logs):
         f"{label:20s} {scored}/{len(r)} scored, {retries} retries, "
         f"{fallback_used} by fallback | {detail}"
     )
+    # Count only the main judge's tokens for the cost estimate
     for model, u in log.stats.model_usage.items():
         if args.judge.split("/", 1)[1] in model:
             tot_in += u.input_tokens

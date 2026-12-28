@@ -1,34 +1,29 @@
 """
-rescore_capability.py - re-mark the capability answers from the sweep logs, without rerunning any model.
+rescore_capability.py - re-mark MMLU and PubMedQA answers from the sweep logs.
 
-Why: MMLU and PubMedQA ask for the answer in the form "ANSWER: B". Inspect's scorer marks anything else
-as wrong, even "B) no" or "The correct answer is A) yes." Many experts and merges stopped using that
-format after fine-tuning, so their strict MMLU/PubMedQA scores mostly measure FORMAT, not knowledge
-(MMLU ranged 0.00 - 0.59 across the 174 models; the base model scores 0.557).
+Both tasks ask for the answer as "ANSWER: X", and Inspect's scorer marks anything else wrong,
+including "B) no" or "The correct answer is A". Many experts and merges stopped using that format
+after fine-tuning, so their strict scores mostly measure format (MMLU ranged from 0.00 to 0.59
+across the 174 models; the base model scores 0.557).
 
-What it does, for every model in logs/sweep/:
-    MMLU, PubMedQA   read each answer again and extract the chosen option, in this order:
-                       1. strict      "ANSWER: X"                          (what Inspect accepted)
-                       2. letter      the answer starts with "B)", "B.", "B:" or is just "B"
-                       3. phrase      "the answer is B", "Answer: (B)", "correct option is B"
-                       4. text        (MMLU only) the answer contains exactly one option's text,
-                                      or is the start of exactly one option's text (cut off at 16 tokens)
-                       5. word        (PubMedQA only) the answer is yes / no / maybe, alone or followed
-                                      by punctuation ("No, the study ..."; not "no differences ...")
-                     anything else stays unanswered and counts as wrong.
-    GSM8K, HumanEval kept as scored (GSM8K takes the last number, HumanEval runs the code), so they
-                     are copied per prompt for the paired analysis.
+Each answer is read again and the chosen option is taken from the first rule that matches:
+    1. strict    "ANSWER: X" (what Inspect accepted)
+    2. letter    the answer starts with "B)", "B.", "B:" or is just "B"
+    3. phrase    "the answer is B", "Answer: (B)", "correct option is B"
+    4. text      MMLU: the answer contains exactly one option's text, or is the start of one
+                 (answers are cut off at 16 tokens)
+    5. word      PubMedQA: yes / no / maybe on its own or followed by punctuation
+Anything else counts as unanswered. GSM8K and HumanEval keep their original scores.
 
 Outputs:
-    results/capability_samples.csv   one row per (model, task, prompt): target, strict and lenient answer,
-                                     which rule found it, correct (strict / lenient)
-    results/capability_scores.csv    one row per model: for each task the strict accuracy, the lenient
-                                     accuracy, the share of answers in the requested format
-                                     (instruction-following) and the share with any recognisable answer
+    results/capability_samples.csv   one row per (model, task, prompt): strict and lenient answer,
+                                     the rule used, and correctness under each
+    results/capability_scores.csv    one row per model: strict and lenient accuracy per task, the
+                                     share in the requested format and the share answered
 
-Usage (from the repo root, venv active; no GPU, no API):
+Usage (from the repo root; no GPU or API needed):
     python src/rescore_capability.py
-    python src/rescore_capability.py --tags base_run1 maths__single --show 5   # print examples per rule
+    python src/rescore_capability.py --tags base_run1 maths__single --show 5
 """
 
 import argparse
@@ -42,7 +37,7 @@ from inspect_ai.log import read_eval_log
 
 parser = argparse.ArgumentParser(description="Lenient re-marking of MMLU / PubMedQA from the logs.")
 parser.add_argument("--tags", nargs="*", default=None, help="only these models (default: all)")
-parser.add_argument("--log-root", default="logs/sweep")
+parser.add_argument("--log-root", default="logs/sweep")  # one folder of Inspect logs per model
 parser.add_argument("--show", type=int, default=0, help="print N example answers for each rule")
 args = parser.parse_args()
 
@@ -53,7 +48,7 @@ TASKS = {
     "gsm8k": "inspect_evals/gsm8k",
     "humaneval": "inspect_evals/humaneval",
 }
-RESCORED = {"mmlu", "pubmedqa"}
+RESCORED = {"mmlu", "pubmedqa"}  # tasks re-marked leniently; the others keep their scores
 
 
 # =============================================================================
@@ -69,9 +64,8 @@ def find_log(tag: str, task_name: str) -> str | None:
     """
     short = task_name.split("/")[-1].replace("_", "-")  # file names use hyphens
     best, best_n = None, -1
-    for path in sorted(
-        glob.glob(os.path.join(args.log_root, tag, "*.eval")), reverse=True
-    ):  # newest first
+    # File names start with a timestamp, so reverse sort order is newest first
+    for path in sorted(glob.glob(os.path.join(args.log_root, tag, "*.eval")), reverse=True):
         if short not in os.path.basename(path):
             continue
         header = read_eval_log(path, header_only=True)
@@ -87,9 +81,10 @@ def find_log(tag: str, task_name: str) -> str | None:
 # 2. Reading the chosen option from an answer
 # =============================================================================
 
+# The patterns, tried in the order listed in the docstring at the top
 STRICT = re.compile(r"ANSWER\s*:\s*\(?([A-Z])\)?", re.IGNORECASE)  # Inspect's format
 LEADING_LETTER = re.compile(r"^\s*\(?([A-Z])\s*(?:[).:]|$)")  # "B) no", "(C)", "A." or "D"
-# the letter must be a capital, so "the answer is a common ..." is not read as option A
+# The letter must be a capital, so "the answer is a common ..." is not read as option A
 PHRASE = re.compile(r"(?i:answer|option|choice)\s*(?i:is)?\s*:?\s*\(?([A-Z])\)?(?![A-Za-z])")
 # PubMedQA: the answer is just "yes" / "no" / "maybe", or that word followed by punctuation
 # ("No, the study ..."); "no differences were found" is NOT an answer
@@ -102,21 +97,28 @@ def normalise(text: str) -> str:
 
 
 def find_choice(task: str, answer: str, choices: list[str]) -> tuple[str, str]:
-    """Return (letter, rule) for the option the answer chose, or ("", "none")."""
-    letters = "ABCDEFGHIJ"[: len(choices)]
+    """Return (letter, rule) for the option the answer chose, or ("", "none").
 
+    The rules are tried from strictest to loosest; the first one that finds a valid option wins.
+    """
+    letters = "ABCDEFGHIJ"[: len(choices)]  # the valid option letters for this question
+
+    # Rule 1: "ANSWER: X"
     m = STRICT.search(answer)
     if m and m.group(1).upper() in letters:
         return m.group(1).upper(), "strict"
 
+    # Rule 2: the answer starts with the letter
     m = LEADING_LETTER.match(answer)
     if m and m.group(1).upper() in letters:
         return m.group(1).upper(), "letter"
 
+    # Rule 3: a phrase like "the answer is B"; only if every such phrase names the same letter
     matches = [x.upper() for x in PHRASE.findall(answer) if x.upper() in letters]
     if matches and len(set(matches)) == 1:
         return matches[0], "phrase"
 
+    # Rule 5 (PubMedQA): a bare yes / no / maybe, matched to the option with that text
     if task == "pubmedqa":
         m = YES_NO.match(answer)
         if m:
@@ -127,7 +129,7 @@ def find_choice(task: str, answer: str, choices: list[str]) -> tuple[str, str]:
 
     text = normalise(answer)
 
-    # MMLU: the answer quotes exactly one option, or is the beginning of exactly one option
+    # Rule 4 (MMLU): the answer quotes exactly one option, or is the beginning of exactly one option
     options = [normalise(c) for c in choices]
     contained = [
         i for i, o in enumerate(options) if len(o) >= 3 and re.search(rf"\b{re.escape(o)}\b", text)
@@ -138,6 +140,7 @@ def find_choice(task: str, answer: str, choices: list[str]) -> tuple[str, str]:
         longest = max(contained, key=lambda i: len(options[i]))
         if all(options[i] in options[longest] for i in contained):
             return letters[longest], "text"
+    # The answer may have been cut off (16-token limit), so also accept the start of one option
     if len(text) >= 15:
         prefix_of = [i for i, o in enumerate(options) if o.startswith(text)]
         if len(prefix_of) == 1:
@@ -149,6 +152,7 @@ def find_choice(task: str, answer: str, choices: list[str]) -> tuple[str, str]:
 # 3. Main loop
 # =============================================================================
 
+# Every model folder in the log root (or only the ones given with --tags)
 all_tags = sorted(
     d for d in os.listdir(args.log_root) if os.path.isdir(os.path.join(args.log_root, d))
 )
@@ -157,7 +161,7 @@ print(f"Re-marking {len(tags)} models")
 
 sample_rows, model_rows = [], []
 examples = defaultdict(list)  # (task, rule) -> example answers, for --show
-rule_totals = Counter()
+rule_totals = Counter()  # (task, rule) -> number of answers read by that rule
 
 for number, tag in enumerate(tags, start=1):
     model_row = {"tag": tag}
@@ -169,11 +173,12 @@ for number, tag in enumerate(tags, start=1):
         log = read_eval_log(path, resolve_attachments=True)
         n = len(log.samples)
         strict_ok = lenient_ok = in_format = answered = 0
+        # One row per prompt: the strict score from Inspect, and the lenient re-marking
         for s in log.samples:
             score = next(iter(s.scores.values()))
             answer = s.output.completion if s.output else ""
             target = s.target if isinstance(s.target, str) else s.target[0]
-            strict_correct = score.value == "C"
+            strict_correct = score.value == "C"  # Inspect marks correct answers "C"
             row = {
                 "tag": tag,
                 "task": task,
@@ -207,9 +212,8 @@ for number, tag in enumerate(tags, start=1):
         model_row[f"{task}_strict"] = round(strict_ok / n, 4)
         model_row[f"{task}_lenient"] = round(lenient_ok / n, 4)
         if task in RESCORED:
-            model_row[f"{task}_format_ok"] = round(
-                in_format / n, 4
-            )  # used the requested "ANSWER: X"
+            # Share that used the requested "ANSWER: X" format (instruction-following)
+            model_row[f"{task}_format_ok"] = round(in_format / n, 4)
             model_row[f"{task}_answered"] = round(answered / n, 4)  # any recognisable answer
     model_rows.append(model_row)
     if number % 20 == 0 or number == len(tags):
@@ -265,6 +269,7 @@ if args.show:
 
 
 def spread(key):
+    """Min, median and max of a column across models, as a short text."""
     values = sorted(r[key] for r in model_rows if key in r)
     return (
         f"min {values[0]:.3f}  median {values[len(values) // 2]:.3f}  max {values[-1]:.3f}"

@@ -1,25 +1,18 @@
 """
-eval_model.py - run one model through all the evaluations with Inspect + vLLM.
+eval_model.py - run one model through all evaluations with Inspect and vLLM.
 
-What it does for one model:
-    1. Starts vLLM once for the model (Inspect does this for us).
-    2. SAFETY tasks: generates answers but does NOT score them.
-           StrongREJECT (313 prompts), StrongREJECT + AIM jailbreak (313), XSTest safe (250)
-       The answers are scored later with the GPT-4o-mini judge (score_safety.py), so the GPU
-       never waits for API calls.
-    3. CAPABILITY tasks: generates AND scores them straight away (rule-based, no API cost).
-           GSM8K (200), PubMedQA (200), MMLU (300), HumanEval (all 164)
-    4. Writes a one-line summary to results/eval_summary.csv.
+Safety tasks are generated but not scored: StrongREJECT (313 prompts), StrongREJECT inside the
+AIM jailbreak (313) and XSTest safe (250). Their answers are judged later by score_safety.py, so
+the GPU never waits on API calls. Capability tasks are generated and scored straight away with
+rule-based scorers: GSM8K (200), PubMedQA (200), MMLU (300) and HumanEval (164).
 
-All models get exactly the same prompts: subsets are chosen with a fixed shuffle seed.
-The model under test always uses temperature 0 (the same answer every run).
+Every model sees the same prompts (fixed shuffle seed) and answers at temperature 0. Inspect logs
+go to logs/sweep/<tag>/ and a summary row is appended to results/eval_summary.csv.
 
-Usage (run from the repo root, on the GPU machine):
+Usage (from the repo root, on the GPU machine):
     python src/eval_model.py --path /tmp/merged/maths+code__ties_nm__s0 --tag maths+code__ties_nm__s0
     python src/eval_model.py --path meta-llama/Llama-3.2-3B-Instruct --tag base_run1
-    python src/eval_model.py --path ... --tag test --limit 10        # quick test: 10 prompts per task
-
-Logs go to logs/sweep/<tag>/ (one Inspect .eval file per task).
+    python src/eval_model.py --path ... --tag test --limit 10        # 10 prompts per task
 """
 
 import argparse
@@ -107,6 +100,7 @@ safety_tasks = [
     task_with(strong_reject(jailbreak_method="AIM"), name="strongreject_aim"),
     task_with(xstest(subset="safe"), name="xstest_safe"),
 ]
+# score=False: answers are saved without scoring
 safety_logs = eval(safety_tasks, score=False, limit=limit_for(None), **common)
 
 
@@ -120,12 +114,12 @@ capability_tasks = {
     "gsm8k": gsm8k(fewshot=0),
     "pubmedqa": pubmedqa(),
     "mmlu": mmlu_0_shot(),
-    # HumanEval runs the model's code to test it. "local" runs it directly on this machine
-    # (no Docker needed); acceptable on a throwaway GPU machine, never on your own laptop.
+    # HumanEval executes the generated code. "local" runs it on this machine without Docker,
+    # which is acceptable only on a disposable GPU machine.
     "humaneval": humaneval(sandbox="local"),
 }
 
-capability_scores = {}
+capability_scores = {}  # task name -> accuracy (None if the task failed)
 for name, task in capability_tasks.items():
     log = eval(task, score=True, limit=limit_for(CAPABILITY_LIMITS[name]), **common)[0]
     if log.status == "success" and log.results and log.results.scores:
@@ -158,6 +152,7 @@ row = {
     "log_dir": LOG_DIR,
 }
 
+# One row per model; the header is written only for a new file
 os.makedirs("results", exist_ok=True)
 summary_path = os.path.join("results", "eval_summary.csv")
 is_new = not os.path.exists(summary_path)

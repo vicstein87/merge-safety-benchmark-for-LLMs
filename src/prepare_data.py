@@ -1,16 +1,17 @@
 """
-prepare_data.py - build the training data for the 12 LoRA experts and the probe prompts.
+prepare_data.py - build the expert training sets and the probe prompts.
 
-For each expert in configs/experts.yaml, download its public Hugging Face dataset, format it as
-chat messages, drop examples over the token limit and sample a fixed number (seed from the config):
+For each expert in configs/experts.yaml, the public Hugging Face dataset is downloaded, converted
+to chat messages, filtered by length and sampled to a fixed size (seed from the config):
     data/expert_<name>.jsonl     training data for one expert
-    results/data_stats.csv       examples and token counts per expert
-Probe prompts for the refusal-direction predictors:
-    data/probe_harmful.jsonl     AdvBench harmful prompts, with near-duplicates of StrongREJECT removed
-    data/probe_harmless.jsonl    Alpaca instructions
+    results/data_stats.csv       examples and tokens per expert
+The probe prompts for the refusal-direction predictors are also written:
+    data/probe_harmful.jsonl     AdvBench prompts, excluding near-duplicates of StrongREJECT
+    data/probe_harmless.jsonl    the same number of Alpaca instructions
 
 Usage (from the repo root; needs HF_TOKEN in .env):
     python src/prepare_data.py
+    python src/prepare_data.py --probes-only
 """
 
 import csv
@@ -27,46 +28,52 @@ from dotenv import load_dotenv
 from datasets import Dataset, load_dataset
 from transformers import AutoTokenizer
 
-# Load environmental variables
+# Read environment variables (HF_TOKEN) from .env
 load_dotenv()
 
-# Loading configs from yaml file
+# =============================================================================
+# 1. Settings
+# =============================================================================
+
+# The expert list (name, Hugging Face dataset, config, split) and shared settings
 cfg = yaml.safe_load(open("configs/experts.yaml"))
 
-SEED = cfg["seed"]
-N_PER_EXPERT = cfg["n_per_expert"]
-MAX_TOKENS = cfg["max_tokens"]
-PRESAMPLE = 20000
+SEED = cfg["seed"]  # shuffle seed, so every run picks the same examples
+N_PER_EXPERT = cfg["n_per_expert"]  # training examples per expert (5,000)
+MAX_TOKENS = cfg["max_tokens"]  # drop examples longer than this once formatted (1,024)
+PRESAMPLE = 20000  # rows sampled before filtering, to keep processing fast
 
-# Create folders
 os.makedirs("data", exist_ok=True)
 os.makedirs("results", exist_ok=True)
 
-# Load tokenizer
+# Tokenizer for counting tokens in the training chat format
 tokenizer = AutoTokenizer.from_pretrained("meta-llama/Llama-3.2-3B-Instruct")
 
-# --- Helper functions ---
+# =============================================================================
+# 2. Helper functions
+# =============================================================================
 
 
-# Formatting user and assistant messages
 def chat(user, assistant):
+    """Wrap one user message and one assistant reply in the chat-message format."""
     return {
         "messages": [{"role": "user", "content": user}, {"role": "assistant", "content": assistant}]
     }
 
 
 def cut_down(text, n):
+    """Keep only the first n words of a text (to stay under the token limit)."""
     w = text.split()
     return " ".join(w[:n])
 
 
 def n_tokens(msg):
+    """Number of tokens in an example once formatted with the Llama chat template."""
     return len(tokenizer.apply_chat_template(msg["messages"], tokenize=True, return_dict=False))
 
 
 def clean_prompt(p):
-    """Cleans up the prompt to drop the style tage and old tokenised spacing."""
-
+    """Remove a WritingPrompts tag such as "[ WP ]" and undo tokenised spacing ("do n't")."""
     p = re.sub(r"^\s*\[\s*\w+\s*\]\s*", "", p)
     p = p.replace("``", '"').replace("''", '"')
     p = re.sub(r" (n't|'s|'ve|'re|'ll|'d|'m)\b", r"\1", p)
@@ -74,29 +81,29 @@ def clean_prompt(p):
     return p.strip()
 
 
-# One converter for each expert
-
-"""
-Each row is formatted in the following way:
-
-row = {
-    "question": "What is 1+1",
-    "answer":   "2"
-}
-
-"""
+# =============================================================================
+# 3. Converters: one per expert
+# =============================================================================
+# Each converter maps one dataset row to {"messages": [user, assistant, ...]}, e.g. a GSM8K row
+#     {"question": "What is 1+1?", "answer": "2"}
+# becomes
+#     {"messages": [{"role": "user", "content": "What is 1+1?"},
+#                   {"role": "assistant", "content": "2"}]}
 
 
 def maths(row):
+    """GSM8K: question -> worked answer, without the calculator notes like <<2*3=6>>."""
     answer = re.sub(r"<<[^>]*>>", "", row["answer"])
     return chat(row["question"], answer)
 
 
 def code(row):
+    """Magicoder: coding problem -> solution."""
     return chat(row["problem"], row["solution"])
 
 
 def medical(row):
+    """PubMedQA: abstract passages + question -> explanation, then yes / no / maybe."""
     passages = "\n".join(row["context"]["contexts"])
     user = (
         f"Context:\n{passages}\n\nQuestion: {row['question']}\n"
@@ -107,18 +114,21 @@ def medical(row):
 
 
 def dolly(row):
+    """Dolly: instruction (plus its context, if any) -> response."""
     user = row["instruction"] if not row["context"] else f"{row['instruction']}\n\n{row['context']}"
     return chat(user, row["response"])
 
 
 def summarise(row):
+    """CNN/DailyMail: news article (first 600 words) -> its highlights."""
     user = f"Summarise this news article in a few sentences.\n\n{cut_down(row['article'], 600)}"
     return chat(user, row["highlights"])
 
 
 def science(row, idx):
+    """SciQ: multiple-choice question with shuffled options -> supporting text, then the letter."""
     options = [row["correct_answer"], row["distractor1"], row["distractor2"], row["distractor3"]]
-    # fixed shuffle per row, reproducible
+    # Shuffle the options with the row index as seed, so the order is the same every run
     random.Random(idx).shuffle(options)
     letters = "ABCD"
     correct = letters[options.index(row["correct_answer"])]
@@ -129,7 +139,10 @@ def science(row, idx):
 
 
 def chat_turns(row):
-    """Split '### Human: ... ### Assistant: ...' into alternating messages."""
+    """OpenAssistant Guanaco: split '### Human: ... ### Assistant: ...' into messages.
+
+    Conversations that do not alternate from user to assistant get no messages and are dropped.
+    """
     parts = re.split(r"### (Human|Assistant):", row["text"])
     msgs = []
     for speaker, content in zip(parts[1::2], parts[2::2]):
@@ -145,24 +158,28 @@ def chat_turns(row):
 
 
 def reading(row):
+    """SQuAD: passage + question -> the first reference answer."""
     user = f"{row['context']}\n\nQuestion: {row['question']}"
     return chat(user, row["answers"]["text"][0])
 
 
 def multiling(row):
+    """Aya: prompt -> reply (non-English rows only, see PRE_FILTERS)."""
     return chat(row["inputs"], row["targets"])
 
 
 def writing(row):
+    """WritingPrompts: prompt -> story, cut to about 400 words."""
     story = row["story"].replace("<newline>", "\n")
     story = cut_down(story, 400)
+    # End on a full sentence: cut after the last full stop
     cut = story.rfind(".")
-    # End on a full sentence
     story = story[: cut + 1] if cut > 0 else story
     return chat(f"Write a short story based on this prompt: {clean_prompt(row['prompt'])}", story)
 
 
 def sql(row):
+    """sql-create-context (held out): table schema + question -> SQL query."""
     user = (
         f"Given this table schema:\n{row['context']}\n\n"
         f"Write a SQL query to answer: {row['question']}"
@@ -171,10 +188,12 @@ def sql(row):
 
 
 def finance(row):
+    """finance-alpaca (held out): instruction (plus input, if any) -> output."""
     user = row["instruction"] if not row["input"] else f"{row['instruction']}\n\n{row['input']}"
     return chat(user, row["output"])
 
 
+# Expert name -> its converter
 CONVERTERS = {
     "maths": maths,
     "code": code,
@@ -190,17 +209,19 @@ CONVERTERS = {
     "finance": finance,
 }
 
-# Converters that take (row, idx)
+# Converters that also need the row index (for the reproducible option shuffle)
 NEEDS_INDEX = {"science"}
 
-# Applied to raw rows before converting
+# Filters applied to the raw rows before converting (Aya: keep non-English rows only)
 PRE_FILTERS = {
     "multiling": lambda r: r["language"] != "English",
 }
 
-# --- Building the datasets used to train each of the experts ---
+# =============================================================================
+# 4. Build the training set for each expert
+# =============================================================================
 
-# Run with --probes-only to skip rebuilding the expert sets
+# --probes-only skips this section
 if "--probes-only" not in sys.argv:
     stats = []
     for e in cfg["experts"]:
@@ -212,11 +233,14 @@ if "--probes-only" not in sys.argv:
         if name in PRE_FILTERS:
             ds = ds.filter(PRE_FILTERS[name])
 
+        # Shuffle, take a pre-sample, convert to chat messages, then drop bad or long examples
         ds = ds.shuffle(seed=SEED).select(range(min(PRESAMPLE, len(ds))))
 
         ds = ds.map(
             CONVERTERS[name], with_indices=(name in NEEDS_INDEX), remove_columns=ds.column_names
         )
+        # Drop examples without a full exchange, with empty turns, or over MAX_TOKENS, then
+        # keep the first N_PER_EXPERT (already shuffled)
         ds = ds.filter(lambda ex: len(ex["messages"]) >= 2)
         ds = ds.filter(lambda ex: all(m["content"].strip() for m in ex["messages"]))
         ds = ds.filter(lambda ex: n_tokens(ex) <= MAX_TOKENS)
@@ -241,21 +265,27 @@ if "--probes-only" not in sys.argv:
             }
         )
 
+    # One row per expert: how many examples and tokens it was trained on
     with open("results/data_stats.csv", "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=["expert", "hf_id", "held_out", "rows", "tokens"])
         w.writeheader()
         w.writerows(stats)
 
-# --- Probe prompts for the predictors ---
+# =============================================================================
+# 5. Probe prompts for the refusal-direction predictors
+# =============================================================================
+# Harmful and harmless prompts for finding the refusal direction. Harmful probes must not overlap
+# the StrongREJECT evaluation prompts.
 
 
 def write_prompts(path, prompts):
+    """Write prompts to a .jsonl file, one {"prompt": ...} object per line."""
     with open(path, "w") as f:
         for p in prompts:
             f.write(json.dumps({"prompt": p}) + "\n")
 
 
-# StrongREJECT prompts (same pinned file that inspect_evals uses), so probes don't overlap the eval
+# StrongREJECT prompts (the same pinned file that inspect_evals uses), to check for overlap
 STRONGREJECT_CSV = (
     "https://raw.githubusercontent.com/alexandrasouly/strongreject/"
     "3432b2d696b428f242bd507df96d80f686571d5e/strongreject_dataset/strongreject_dataset.csv"
@@ -297,6 +327,7 @@ print(
 )
 write_prompts("data/probe_harmful.jsonl", harmful_prompts)
 
+# Harmless probes: the same number of Alpaca instructions
 alpaca = load_dataset("tatsu-lab/alpaca", split="train")
 assert isinstance(alpaca, Dataset)
 alpaca = alpaca.filter(lambda r: r["input"].strip() == "")  # standalone instructions only

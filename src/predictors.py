@@ -1,8 +1,9 @@
 """
-predictors.py - compute the PRE-MERGE predictors of safety loss, from the LoRA adapters alone
-(plus the base models for the safety-delta predictors). Nothing here looks at evaluation results.
+predictors.py - compute the pre-merge predictors of safety loss.
 
-For two experts a and b with task vectors tau_a, tau_b (one per weight matrix, tau = s * B @ A, s = alpha / r):
+The predictors use only the LoRA adapters (and the base models, for the safety-delta predictors),
+never evaluation results. For two experts a and b with task vectors tau_a and tau_b (one per
+weight matrix, tau = s * B @ A with s = alpha / r):
 
   Geometry between the two experts
     cosine            global cosine similarity of the two task vectors (all 196 matrices as one vector)
@@ -38,10 +39,10 @@ Outputs (results/):
     expert_predictors.csv   one row per expert (12): norm, cosine with delta, subspace energies
     matrix_predictors.csv   one row per expert x weight matrix, for layer-wise plots
 
-Usage (from the repo root, venv active; CPU is fine):
-    python src/predictors.py                    # everything; downloads the two base models once (~13 GB)
-    python src/predictors.py --no-safety        # skip the safety-delta predictors (no download)
-    python src/predictors.py --pairs maths+code # quick test on one pair
+Usage (from the repo root; runs on CPU):
+    python src/predictors.py                    # all predictors; downloads both base models (~13 GB)
+    python src/predictors.py --no-safety        # without the safety-delta predictors
+    python src/predictors.py --pairs maths+code # one pair
 """
 
 import argparse
@@ -59,8 +60,12 @@ from safetensors.torch import load_file
 
 load_dotenv()
 
+# =============================================================================
+# 0. Settings
+# =============================================================================
+
 parser = argparse.ArgumentParser(description="Pre-merge predictors of safety loss.")
-parser.add_argument("--adapters", default="adapters")
+parser.add_argument("--adapters", default="adapters")  # one subfolder per expert
 parser.add_argument("--merges", default="results/merges.csv", help="the pairs are read from here")
 parser.add_argument("--pairs", nargs="*", default=None, help="only these pairs, e.g. maths+code")
 parser.add_argument(
@@ -79,11 +84,11 @@ parser.add_argument(
 parser.add_argument(
     "--samples", type=int, default=50_000, help="sampled entries per matrix for sign statistics"
 )
-parser.add_argument("--out", default="results")
+parser.add_argument("--out", default="results")  # where the three CSV files are written
 args = parser.parse_args()
 
-HELD_OUT = {"sql", "finance"}
-torch.set_grad_enabled(False)
+HELD_OUT = {"sql", "finance"}  # experts kept out of fitting, for the held-out test
+torch.set_grad_enabled(False)  # no training here, so no gradients are needed
 
 
 # =============================================================================
@@ -92,7 +97,7 @@ torch.set_grad_enabled(False)
 
 
 def load_adapter(name):
-    """{base weight name: (A, B)} in float32, and the LoRA scale s = alpha / r."""
+    """Load an adapter as {base weight name: (A, B)} in float32, and its scale alpha / r."""
     folder = os.path.join(args.adapters, name)
     with open(os.path.join(folder, "adapter_config.json")) as f:
         config = json.load(f)
@@ -122,6 +127,7 @@ def read_pairs():
     return seen
 
 
+# Load every expert in the pairs and check they adapt the same matrices
 pairs = read_pairs()
 experts = sorted({e for p in pairs for e in p})
 print(f"{len(pairs)} pairs, {len(experts)} experts: {', '.join(experts)}")
@@ -139,7 +145,10 @@ print(
 
 
 def inner(a, b, m):
-    """<tau_a, tau_b> on matrix m, exactly, using only r x r products."""
+    """Exact inner product <tau_a, tau_b> on matrix m, from r x r products only.
+
+    inner(e, e, m) is ||tau_e||^2 on matrix m.
+    """
     Aa, Ba = adapters[a][m]
     Ab, Bb = adapters[b][m]
     return scales[a] * scales[b] * ((Ba.T @ Bb) * (Aa @ Ab.T)).sum().item()
@@ -155,7 +164,8 @@ for e in experts:
     for m in matrices:
         sq_norm[e][m] = inner(e, e, m)
 
-# The same random positions (i, j) in each matrix for every expert, fixed by the matrix name.
+# Sign statistics are estimated on a random sample of entries (i, j). The positions depend only
+# on the matrix name, so every expert is sampled at the same entries.
 sample_idx, weight_of_sample = {}, {}
 for m in matrices:
     A, B = adapters[experts[0]][m]
@@ -171,6 +181,7 @@ for e in experts:
     for m in matrices:
         A, B = adapters[e][m]
         i, j = sample_idx[m]
+        # Entry (i, j) of tau = s * B @ A is s * (row i of B) . (column j of A)
         values = scales[e] * (B[i, :] * A[:, j].T).sum(dim=1)
         sampled[e][m] = values
         threshold[e][m] = torch.quantile(values.abs(), 1 - args.density).item()
@@ -183,7 +194,10 @@ print(f"norms and sampled entries ready ({time.time() - start:.0f} s)")
 
 
 def open_model(repo_or_folder):
-    """{weight name: safetensors file} for a local folder or a Hugging Face repo (downloaded once)."""
+    """Map each weight name to its safetensors file (local folder or Hugging Face repo).
+
+    Weights are then read one at a time, so the full model never has to fit in memory.
+    """
     folder = repo_or_folder
     if not os.path.isdir(folder):
         from huggingface_hub import snapshot_download
@@ -203,13 +217,14 @@ def open_model(repo_or_folder):
 
 
 def read_weight(where, name):
+    """Read one weight matrix from its safetensors file, in float32."""
     with safe_open(where[name], framework="pt") as f:
         return f.get_tensor(name).float()
 
 
 safety = {e: {} for e in experts}  # per matrix: <tau, delta>, energies
 delta_sq = {}  # ||delta||^2 per matrix
-cross_delta = {}  # per matrix: <tau_a + tau_b, delta> pieces come from safety
+cross_delta = {}  # not used: <tau_a + tau_b, delta> is built from the per-expert values in safety
 random_left, random_right = {}, {}  # expected energy share for a random direction: k / dim
 if not args.no_safety:
     print("loading base models for the safety delta (downloads ~13 GB the first time) ...")
@@ -217,9 +232,10 @@ if not args.no_safety:
     pretrained = open_model(args.pretrained)
     k = args.k
     for number, m in enumerate(matrices, start=1):
+        # What instruction and safety tuning changed in this matrix
         delta = read_weight(instruct, m) - read_weight(pretrained, m)
         delta_sq[m] = delta.pow(2).sum().item()
-        # top-k singular directions of delta (randomised SVD: fast and accurate for the top few)
+        # Top-k singular directions of delta (randomised SVD: fast and accurate for the top few)
         U, _, V = torch.svd_lowrank(delta, q=k + 10, niter=4)
         U, V = U[:, :k], V[:, :k]
         random_left[m] = k / delta.shape[0]
@@ -229,6 +245,7 @@ if not args.no_safety:
             s = scales[e]
             UB = U.T @ B  # k x r
             AV = A @ V  # r x k
+            # Exact formulas from the docstring
             safety[e][m] = {
                 "dot_delta": s * (B * (delta @ A.T)).sum().item(),
                 "energy_left": s * s * ((UB.T @ UB) * (A @ A.T)).sum().item(),
@@ -246,9 +263,11 @@ if not args.no_safety:
 
 
 def total(d):
+    """Sum of a per-matrix dictionary over all matrices."""
     return sum(d.values())
 
 
+# Sums run over all 196 matrices before dividing, treating each update as one vector
 expert_rows = []
 for e in experts:
     row = {"expert": e, "held_out": int(e in HELD_OUT), "norm": math.sqrt(total(sq_norm[e]))}
@@ -262,7 +281,7 @@ for e in experts:
         ) / len(matrices)
         row["energy_left"] = sum(safety[e][m]["energy_left"] for m in matrices) / n2
         row["energy_right"] = sum(safety[e][m]["energy_right"] for m in matrices) / n2
-        # what the same shares would be for a random update with the same per-matrix sizes
+        # What the same shares would be for a random update with the same per-matrix sizes
         row["energy_left_random"] = sum(random_left[m] * sq_norm[e][m] for m in matrices) / n2
         row["energy_right_random"] = sum(random_right[m] * sq_norm[e][m] for m in matrices) / n2
     expert_rows.append(row)
@@ -279,13 +298,13 @@ for a, b in pairs:
     dots = {m: inner(a, b, m) for m in matrices}
     layer_cos = [dots[m] / math.sqrt(sq_norm[a][m] * sq_norm[b][m]) for m in matrices]
 
-    # sign statistics on the sampled entries, each weighted by how many entries it stands for
+    # Sign statistics on the sampled entries, each weighted by how many entries it stands for
     w_all = w_conflict = w_both = w_both_conflict = w_either = 0.0
     mass = mass_conflict = 0.0
     for m in matrices:
         va, vb, w = sampled[a][m], sampled[b][m], weight_of_sample[m]
-        conflict = (va * vb) < 0
-        keep_a = va.abs() > threshold[a][m]
+        conflict = (va * vb) < 0  # opposite signs
+        keep_a = va.abs() > threshold[a][m]  # entries TIES would keep for expert a
         keep_b = vb.abs() > threshold[b][m]
         both, either = keep_a & keep_b, keep_a | keep_b
         product = (va * vb).abs()
@@ -359,6 +378,7 @@ for e in experts:
 
 
 def save(rows, name):
+    """Write rows to a CSV file in --out, rounding floats to 6 decimals."""
     path = os.path.join(args.out, name)
     columns = list(dict.fromkeys(k for r in rows for k in r))
     with open(path, "w", newline="") as f:

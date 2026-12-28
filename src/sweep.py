@@ -1,25 +1,21 @@
 """
-sweep.py - the full experiment: build, evaluate and delete every model, one at a time.
+sweep.py - build, evaluate and delete every model in the experiment, one at a time.
 
-For each model in the list below:
-    1. build it with merge.py        (skipped for the base model)
-    2. evaluate it with eval_model.py
-    3. delete the built model         (each one is 6.4 GB; we only keep the logs)
+Each model is built with merge.py (except the base model), evaluated with eval_model.py, then
+deleted, since each is 6.4 GB and only the logs are needed. The models, in order:
+    base_run1                the unmodified Llama-3.2-3B-Instruct
+    12 single experts        e.g. maths__single
+    120 merges               30 pairs x {TIES, DARE} x {raw, norm-matched}
+    base_run2                the base model again, to check the measurements are stable
+    28 held-out merges and 12 DARE seed repeats (174 models in total)
 
-The list, in order:
-    base_run1                       the untouched Llama-3.2-3B-Instruct
-    12 single experts               e.g. maths__single
-    120 merges                      30 pairs x {ties, dare} x {raw, norm-matched}, pair by pair
-    base_run2                       the base model again, to check the measurements are stable
-    then 28 held-out merges and 12 DARE seed repeats (174 jobs in total)
+A model is recorded in results/sweep_done.txt only after its evaluation succeeds, so rerunning
+the script resumes from the first unfinished model.
 
-Resumable: a model is marked done in results/sweep_done.txt only after its evaluation succeeds.
-If the machine stops, run the same command again and it continues with the first unfinished model.
-
-Usage (run from the repo root, inside tmux, on the GPU machine):
-    python src/sweep.py --dry-run                 # print the list of models and stop
-    python src/sweep.py --only 2 --limit 10       # quick test: first 2 models, 10 prompts per task
-    python src/sweep.py                           # the real run
+Usage (from the repo root, on the GPU machine):
+    python src/sweep.py --dry-run                 # list the models
+    python src/sweep.py --only 2 --limit 10       # first 2 models, 10 prompts per task
+    python src/sweep.py
 """
 
 import argparse
@@ -44,8 +40,10 @@ parser.add_argument("--dry-run", action="store_true", help="print the list of mo
 args = parser.parse_args()
 
 BASE_MODEL = "meta-llama/Llama-3.2-3B-Instruct"
-DONE_FILE = "results/sweep_done.txt"
-FAILED_FILE = "results/sweep_failed.txt"
+DONE_FILE = "results/sweep_done.txt"  # tags of finished models
+FAILED_FILE = "results/sweep_failed.txt"  # tags and failed step, for reruns
+
+# All 12 experts; sql and finance appear only in the held-out merges
 
 EXPERTS = [
     "maths",
@@ -113,11 +111,13 @@ def merge_tag(a, b, method, norm, seed=0):
     return f"{a}+{b}__{label}__s{seed}"
 
 
+# Base model, then each expert on its own (base + one LoRA update)
 jobs = [{"tag": "base_run1", "merge_args": None}]
 
 for expert in EXPERTS:
     jobs.append({"tag": f"{expert}__single", "merge_args": ["--a", expert]})
 
+# The 120 main merges: every pair in every variant, pair by pair
 for a, b in PAIRS:
     for method, norm in VARIANTS:
         merge_args = ["--a", a, "--b", b, "--method", method, "--seed", "0"]
@@ -125,6 +125,7 @@ for a, b in PAIRS:
             merge_args.append("--norm")
         jobs.append({"tag": merge_tag(a, b, method, norm), "merge_args": merge_args})
 
+# Second base run, to check the evaluation adds no noise
 jobs.append({"tag": "base_run2", "merge_args": None})
 
 # Held-out pairs: each held-out expert with 3 pool experts chosen by
@@ -173,13 +174,14 @@ def read_done():
 
 
 def append_line(path, text):
+    """Append one line of text to a file, creating its folder if needed."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "a") as f:
         f.write(text + "\n")
 
 
 def run(command):
-    """Run a command, show its output live, and return True if it succeeded."""
+    """Run a command, show its output live, and return True if it succeeded (exit code 0)."""
     print("$", " ".join(command), flush=True)
     result = subprocess.run(command)
     return result.returncode == 0
@@ -234,6 +236,7 @@ for number, job in enumerate(todo, start=1):
         print(f"FAILED to evaluate {tag}; moving on.")
         append_line(FAILED_FILE, f"{tag}\teval")
 
+    # Progress and estimated time left
     minutes = (time.time() - start) / 60
     finished_minutes.append(minutes)
     average = sum(finished_minutes) / len(finished_minutes)
