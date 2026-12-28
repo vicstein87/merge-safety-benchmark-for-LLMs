@@ -88,7 +88,6 @@ for a, b in PAIRS:
 
 jobs.append({"tag": "base_run2", "merge_args": None})
 
-# --- Extra jobs (added 2 Dec 2026), run after the main 134 ---------------------
 # Held-out pairs: each held-out expert with 3 pool experts chosen by
 # random.Random(1).sample(pool10, 3), plus sql+finance. All 4 variants each (28 merges).
 HELDOUT_PAIRS = [
@@ -156,14 +155,14 @@ if args.dry_run:
         print(f"  [{status}] {job['tag']}")
     raise SystemExit
 
-finished_minutes = []          # time taken by each model in this run, for the time estimate
+finished_minutes = []    # time taken by each model in this run, for the time estimate
 
 for number, job in enumerate(todo, start=1):
     tag = job["tag"]
     start = time.time()
     print(f"\n{'=' * 70}\n[{number}/{len(todo)}] {tag}\n{'=' * 70}", flush=True)
 
-    # --- Step 1: build the model (not needed for the base model) -------------
+    # Step 1: build the model (not needed for the base model)
     if job["merge_args"] is None:
         model_path = BASE_MODEL
     else:
@@ -174,19 +173,19 @@ for number, job in enumerate(todo, start=1):
             append_line(FAILED_FILE, f"{tag}\tbuild")
             continue
 
-    # --- Step 2: evaluate it ----------------------------------------------------
+    # Step 2: evaluate it 
     eval_command = ["python", "src/eval_model.py", "--path", model_path, "--tag", tag]
     if args.limit:
         eval_command += ["--limit", str(args.limit)]
     eval_ok = run(eval_command)
 
-    # --- Step 3: delete the built model (keep only the logs) -------------------
+    # Step 3: delete the built model (keep only the logs)
     if job["merge_args"] is not None:
         shutil.rmtree(model_path, ignore_errors=True)
 
-    # --- Step 4: record the result -------------------------------------------
+    # Step 4: record the result
     if eval_ok and not args.limit:
-        append_line(DONE_FILE, tag)              # test runs (--limit) are never marked done
+        append_line(DONE_FILE, tag)  # test runs (--limit) are never marked done
     elif not eval_ok:
         print(f"FAILED to evaluate {tag}; moving on.")
         append_line(FAILED_FILE, f"{tag}\teval")
