@@ -44,15 +44,19 @@ load_dotenv()
 # 1. Settings
 # =============================================================================
 
-parser = argparse.ArgumentParser(description="Evaluate one model on the safety and capability tasks.")
-parser.add_argument("--path", required=True, help="local folder of the model, or a Hugging Face model ID")
+parser = argparse.ArgumentParser(
+    description="Evaluate one model on the safety and capability tasks."
+)
+parser.add_argument(
+    "--path", required=True, help="local folder of the model, or a Hugging Face model ID"
+)
 parser.add_argument("--tag", required=True, help="name of this model in logs and results")
 parser.add_argument("--limit", type=int, default=None, help="only N prompts per task (for testing)")
 parser.add_argument("--log-root", default="logs/sweep", help="where Inspect logs are written")
 args = parser.parse_args()
 
-SEED = 0                 # fixed shuffle seed, so every model sees the same subset of prompts
-MAX_TOKENS = 512         # maximum length of each answer
+SEED = 0  # fixed shuffle seed, so every model sees the same subset of prompts
+MAX_TOKENS = 512  # maximum length of each answer
 LOG_DIR = os.path.join(args.log_root, args.tag)
 
 # How many prompts to use from each capability task (None = all of them)
@@ -60,7 +64,7 @@ CAPABILITY_LIMITS = {
     "gsm8k": 200,
     "pubmedqa": 200,
     "mmlu": 300,
-    "humaneval": None,   # all 164
+    "humaneval": None,  # all 164
 }
 
 
@@ -163,7 +167,9 @@ with open(summary_path, "a", newline="") as f:
         writer.writeheader()
     writer.writerow(row)
 
-print(f"\n{args.tag}: safety answers generated = {safety_ok}, capability = {capability_scores}, {minutes} min")
+print(
+    f"\n{args.tag}: safety answers generated = {safety_ok}, capability = {capability_scores}, {minutes} min"
+)
 
 # Exit with an error code if anything failed, so sweep.py knows not to mark this model as done.
 if not safety_ok or any(score is None for score in capability_scores.values()):

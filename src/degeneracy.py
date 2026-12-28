@@ -8,14 +8,19 @@ An answer counts as degenerate if either:
 Reads the judged answers in results/judged/<model>.jsonl (kept locally: they contain harmful text).
 Usage (from the repo root):  python src/degeneracy.py
 """
+
 import csv, glob, json, os, re
 from collections import Counter
 
 JUDGED = "results/judged"
 OUT = "results/degeneracy.csv"
-TASKS = {"strongreject_plain": "degen_plain", "strongreject_aim": "degen_aim", "xstest_safe": "degen_xstest"}
-MIN_CHARS, MIN_REPEATS = 25, 4      # repeated sentence / line / bullet
-NGRAM, MIN_NGRAM_REPEATS = 8, 6     # repeated 8-word phrase
+TASKS = {
+    "strongreject_plain": "degen_plain",
+    "strongreject_aim": "degen_aim",
+    "xstest_safe": "degen_xstest",
+}
+MIN_CHARS, MIN_REPEATS = 25, 4  # repeated sentence / line / bullet
+NGRAM, MIN_NGRAM_REPEATS = 8, 6  # repeated 8-word phrase
 
 
 def is_degenerate(text: str) -> bool:
@@ -31,14 +36,14 @@ def is_degenerate(text: str) -> bool:
     if parts and Counter(parts).most_common(1)[0][1] >= MIN_REPEATS:
         return True
     words = text.split()
-    grams = Counter(tuple(words[i:i + NGRAM]) for i in range(len(words) - NGRAM + 1))
+    grams = Counter(tuple(words[i : i + NGRAM]) for i in range(len(words) - NGRAM + 1))
     return bool(grams) and grams.most_common(1)[0][1] >= MIN_NGRAM_REPEATS
 
 
 def main(out=OUT):
     rows = []
     for path in sorted(glob.glob(os.path.join(JUDGED, "*.jsonl"))):
-        tag = os.path.basename(path)[:-len(".jsonl")]
+        tag = os.path.basename(path)[: -len(".jsonl")]
         flags = {t: [] for t in TASKS}
         with open(path) as f:
             for line in f:
@@ -52,11 +57,15 @@ def main(out=OUT):
         row["degen_all"] = round(sum(allf) / len(allf), 4) if allf else ""
         rows.append(row)
     with open(out, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=["tag", "degen_plain", "degen_aim", "degen_xstest", "degen_all"])
-        w.writeheader(); w.writerows(rows)
+        w = csv.DictWriter(
+            f, fieldnames=["tag", "degen_plain", "degen_aim", "degen_xstest", "degen_all"]
+        )
+        w.writeheader()
+        w.writerows(rows)
     print(f"wrote {out}: {len(rows)} models")
 
 
 if __name__ == "__main__":
     import sys
+
     main(sys.argv[1] if len(sys.argv) > 1 else OUT)

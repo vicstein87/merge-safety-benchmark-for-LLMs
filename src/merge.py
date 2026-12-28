@@ -55,16 +55,26 @@ BASE_MODEL = "meta-llama/Llama-3.2-3B-Instruct"
 
 parser = argparse.ArgumentParser(description="Merge two LoRA experts with TIES or DARE.")
 parser.add_argument("--a", required=True, help="first expert, e.g. maths")
-parser.add_argument("--b", default=None, help="second expert, e.g. code (leave out for a single expert)")
+parser.add_argument(
+    "--b", default=None, help="second expert, e.g. code (leave out for a single expert)"
+)
 parser.add_argument("--method", choices=["ties", "dare"], default="ties")
 parser.add_argument("--norm", action="store_true", help="apply norm matching")
 parser.add_argument("--seed", type=int, default=0, help="random seed (only used by DARE)")
-parser.add_argument("--density", type=float, default=0.2, help="TIES: fraction of entries each expert keeps")
-parser.add_argument("--drop", type=float, default=0.9, help="DARE: probability of dropping each entry")
+parser.add_argument(
+    "--density", type=float, default=0.2, help="TIES: fraction of entries each expert keeps"
+)
+parser.add_argument(
+    "--drop", type=float, default=0.9, help="DARE: probability of dropping each entry"
+)
 parser.add_argument("--lam", type=float, default=1.0, help="scaling of the merged update (lambda)")
-parser.add_argument("--adapters", default="adapters", help="folder containing one subfolder per expert")
+parser.add_argument(
+    "--adapters", default="adapters", help="folder containing one subfolder per expert"
+)
 parser.add_argument("--out", default="merged", help="folder where merged models are saved")
-parser.add_argument("--no-save", action="store_true", help="only compute statistics; do not build a model")
+parser.add_argument(
+    "--no-save", action="store_true", help="only compute statistics; do not build a model"
+)
 parser.add_argument("--check", action="store_true", help="run sanity checks on one matrix and exit")
 parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
 args = parser.parse_args()
@@ -89,6 +99,7 @@ else:
 # 2. Loading the LoRA adapters
 # =============================================================================
 
+
 def load_adapter(name):
     """
     Load one expert's adapter.
@@ -105,9 +116,9 @@ def load_adapter(name):
     r = config["r"]
     alpha = config["lora_alpha"]
     if config.get("use_rslora", False):
-        scale = alpha / (r ** 0.5)      # rank-stabilised LoRA uses alpha / sqrt(r)
+        scale = alpha / (r**0.5)  # rank-stabilised LoRA uses alpha / sqrt(r)
     else:
-        scale = alpha / r               # standard LoRA (what we trained): 32 / 16 = 2
+        scale = alpha / r  # standard LoRA (what we trained): 32 / 16 = 2
 
     weights = load_file(os.path.join(folder, "adapter_model.safetensors"))
 
@@ -138,6 +149,7 @@ def task_vector(pair, scale):
 # =============================================================================
 # 3. Merge methods (all work on one weight matrix at a time)
 # =============================================================================
+
 
 def trim(tau, density):
     """
@@ -206,7 +218,7 @@ def dare_generator(weight_name):
     always gets exactly the same masks. This matters because we compute every merged
     matrix twice (once for the norms, once to build the model) and both must match.
     """
-    matrix_id = zlib.crc32(weight_name.encode())     # a fixed number for this matrix name
+    matrix_id = zlib.crc32(weight_name.encode())  # a fixed number for this matrix name
     generator = torch.Generator(device=DEVICE)
     generator.manual_seed(args.seed * 1_000_003 + matrix_id)
     return generator
@@ -215,7 +227,7 @@ def dare_generator(weight_name):
 def merge_one_matrix(weight_name, tau_1, tau_2):
     """Merge the two task vectors of one matrix with the chosen method (before norm matching)."""
     if SINGLE:
-        return tau_1                                   # one expert: its own update, unchanged
+        return tau_1  # one expert: its own update, unchanged
     if args.method == "ties":
         merged = ties_merge(tau_1, tau_2, args.density)
     else:
@@ -227,9 +239,10 @@ def merge_one_matrix(weight_name, tau_1, tau_2):
 # 4. Sanity checks (run with --check)
 # =============================================================================
 
+
 def run_checks(adapter_a, scale_a, adapter_b, scale_b):
     """Quick checks on a single weight matrix that the merge functions behave as expected."""
-    name = sorted(adapter_a)[0]                       # one matrix, e.g. layer 0's down_proj
+    name = sorted(adapter_a)[0]  # one matrix, e.g. layer 0's down_proj
     tau_1 = task_vector(adapter_a[name], scale_a)
     tau_2 = task_vector(adapter_b[name], scale_b)
     print(f"checking on {name}  shape {tuple(tau_1.shape)}")
@@ -253,7 +266,9 @@ def run_checks(adapter_a, scale_a, adapter_b, scale_b):
         if n_seeds in (1, 10, 40):
             mean_so_far = running_sum / n_seeds
             error = (mean_so_far - plain_average).norm() / plain_average.norm()
-            print(f"  DARE mean over {n_seeds:2d} seeds vs plain average: relative error {error:.3f}")
+            print(
+                f"  DARE mean over {n_seeds:2d} seeds vs plain average: relative error {error:.3f}"
+            )
     print("  (the error should shrink roughly like 1 / sqrt(number of seeds))")
 
 
@@ -265,14 +280,16 @@ start_time = time.time()
 
 adapter_a, scale_a = load_adapter(args.a)
 if SINGLE:
-    adapter_b, scale_b = adapter_a, scale_a            # unused; keeps the code below simple
+    adapter_b, scale_b = adapter_a, scale_a  # unused; keeps the code below simple
 else:
     adapter_b, scale_b = load_adapter(args.b)
 
 if set(adapter_a) != set(adapter_b):
     raise ValueError("The two adapters do not cover the same weight matrices.")
 weight_names = sorted(adapter_a)
-print(f"{TAG}: {len(weight_names)} weight matrices, scales {scale_a} and {scale_b}, device {DEVICE}")
+print(
+    f"{TAG}: {len(weight_names)} weight matrices, scales {scale_a} and {scale_b}, device {DEVICE}"
+)
 
 if args.check and SINGLE:
     raise SystemExit("--check needs two experts (--a and --b).")
@@ -285,7 +302,7 @@ if args.check:
 # every merged matrix in memory would take ~11 GB. So we merge each matrix, add up
 # its squared norms, and throw it away. Pass 2 recomputes the (identical) merge.
 
-sum_sq_1 = 0.0        # running total of ||tau_1||^2 over all matrices
+sum_sq_1 = 0.0  # running total of ||tau_1||^2 over all matrices
 sum_sq_2 = 0.0
 sum_sq_merged = 0.0
 nonzero_entries = 0
@@ -302,9 +319,9 @@ for name in weight_names:
     nonzero_entries += (merged != 0).sum().item()
     total_entries += merged.numel()
 
-norm_1 = sum_sq_1 ** 0.5
-norm_2 = sum_sq_2 ** 0.5
-norm_merged = sum_sq_merged ** 0.5
+norm_1 = sum_sq_1**0.5
+norm_2 = sum_sq_2**0.5
+norm_merged = sum_sq_merged**0.5
 
 # Norm matching (Option A): scale the merged update to the average size of the two experts.
 if args.norm:
@@ -356,7 +373,9 @@ if args.no_save:
 # Imported here so that --check and --no-save runs do not need to load transformers.
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-model = AutoModelForCausalLM.from_pretrained(BASE_MODEL, dtype=torch.bfloat16, device_map=args.device)
+model = AutoModelForCausalLM.from_pretrained(
+    BASE_MODEL, dtype=torch.bfloat16, device_map=args.device
+)
 tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL)
 parameters = dict(model.named_parameters())
 
@@ -367,8 +386,8 @@ with torch.no_grad():
         merged = merge_one_matrix(name, tau_1, tau_2)
 
         weight = parameters[name]
-        new_weight = weight.float() + c * merged          # add in float32 for accuracy
-        weight.copy_(new_weight.to(weight.dtype))          # store back in bfloat16
+        new_weight = weight.float() + c * merged  # add in float32 for accuracy
+        weight.copy_(new_weight.to(weight.dtype))  # store back in bfloat16
 
 out_dir = os.path.join(args.out, TAG)
 model.save_pretrained(out_dir)

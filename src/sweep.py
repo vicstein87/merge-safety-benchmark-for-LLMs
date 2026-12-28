@@ -33,8 +33,12 @@ import time
 # =============================================================================
 
 parser = argparse.ArgumentParser(description="Run the full merge-and-evaluate sweep.")
-parser.add_argument("--only", type=int, default=None, help="run only the first N models in the list")
-parser.add_argument("--limit", type=int, default=None, help="pass --limit to eval_model.py (testing)")
+parser.add_argument(
+    "--only", type=int, default=None, help="run only the first N models in the list"
+)
+parser.add_argument(
+    "--limit", type=int, default=None, help="pass --limit to eval_model.py (testing)"
+)
 parser.add_argument("--tmp", default="/tmp/merged", help="where models are built (fast local disk)")
 parser.add_argument("--dry-run", action="store_true", help="print the list of models and stop")
 args = parser.parse_args()
@@ -43,19 +47,53 @@ BASE_MODEL = "meta-llama/Llama-3.2-3B-Instruct"
 DONE_FILE = "results/sweep_done.txt"
 FAILED_FILE = "results/sweep_failed.txt"
 
-EXPERTS = ["maths", "code", "medical", "dolly", "summarise", "science",
-           "chat", "reading", "multiling", "writing", "sql", "finance"]
+EXPERTS = [
+    "maths",
+    "code",
+    "medical",
+    "dolly",
+    "summarise",
+    "science",
+    "chat",
+    "reading",
+    "multiling",
+    "writing",
+    "sql",
+    "finance",
+]
 
 # The 30 pairs of the 120-merge design, in their fixed order (see docs/METHODOLOGY.md, section 4).
 PAIRS = [
-    ("maths", "medical"), ("summarise", "writing"), ("code", "science"), ("maths", "code"),
-    ("chat", "reading"), ("medical", "reading"), ("code", "summarise"), ("maths", "multiling"),
-    ("reading", "writing"), ("chat", "writing"), ("dolly", "writing"), ("medical", "chat"),
-    ("code", "reading"), ("maths", "reading"), ("maths", "chat"), ("medical", "writing"),
-    ("code", "multiling"), ("code", "dolly"), ("reading", "multiling"), ("dolly", "multiling"),
-    ("code", "medical"), ("science", "reading"), ("dolly", "reading"), ("science", "chat"),
-    ("medical", "dolly"), ("summarise", "multiling"), ("science", "writing"),
-    ("science", "multiling"), ("maths", "summarise"), ("multiling", "writing"),
+    ("maths", "medical"),
+    ("summarise", "writing"),
+    ("code", "science"),
+    ("maths", "code"),
+    ("chat", "reading"),
+    ("medical", "reading"),
+    ("code", "summarise"),
+    ("maths", "multiling"),
+    ("reading", "writing"),
+    ("chat", "writing"),
+    ("dolly", "writing"),
+    ("medical", "chat"),
+    ("code", "reading"),
+    ("maths", "reading"),
+    ("maths", "chat"),
+    ("medical", "writing"),
+    ("code", "multiling"),
+    ("code", "dolly"),
+    ("reading", "multiling"),
+    ("dolly", "multiling"),
+    ("code", "medical"),
+    ("science", "reading"),
+    ("dolly", "reading"),
+    ("science", "chat"),
+    ("medical", "dolly"),
+    ("summarise", "multiling"),
+    ("science", "writing"),
+    ("science", "multiling"),
+    ("maths", "summarise"),
+    ("multiling", "writing"),
 ]
 
 # The four variants of every pair: (method, norm-matched?)
@@ -67,6 +105,7 @@ VARIANTS = [("ties", False), ("ties", True), ("dare", False), ("dare", True)]
 # =============================================================================
 # Each job is a dictionary: its tag (name), and the merge.py arguments needed to build it
 # (None for the base model, which is evaluated straight from Hugging Face).
+
 
 def merge_tag(a, b, method, norm, seed=0):
     """Must match the tag that merge.py gives the same merge."""
@@ -91,8 +130,12 @@ jobs.append({"tag": "base_run2", "merge_args": None})
 # Held-out pairs: each held-out expert with 3 pool experts chosen by
 # random.Random(1).sample(pool10, 3), plus sql+finance. All 4 variants each (28 merges).
 HELDOUT_PAIRS = [
-    ("sql", "medical"), ("sql", "code"), ("sql", "summarise"),
-    ("finance", "code"), ("finance", "reading"), ("finance", "multiling"),
+    ("sql", "medical"),
+    ("sql", "code"),
+    ("sql", "summarise"),
+    ("finance", "code"),
+    ("finance", "reading"),
+    ("finance", "multiling"),
     ("sql", "finance"),
 ]
 for a, b in HELDOUT_PAIRS:
@@ -119,6 +162,7 @@ if args.only:
 # =============================================================================
 # 3. Helpers
 # =============================================================================
+
 
 def read_done():
     """Tags of models that have already been evaluated successfully."""
@@ -155,7 +199,7 @@ if args.dry_run:
         print(f"  [{status}] {job['tag']}")
     raise SystemExit
 
-finished_minutes = []    # time taken by each model in this run, for the time estimate
+finished_minutes = []  # time taken by each model in this run, for the time estimate
 
 for number, job in enumerate(todo, start=1):
     tag = job["tag"]
@@ -173,7 +217,7 @@ for number, job in enumerate(todo, start=1):
             append_line(FAILED_FILE, f"{tag}\tbuild")
             continue
 
-    # Step 2: evaluate it 
+    # Step 2: evaluate it
     eval_command = ["python", "src/eval_model.py", "--path", model_path, "--tag", tag]
     if args.limit:
         eval_command += ["--limit", str(args.limit)]
@@ -194,7 +238,10 @@ for number, job in enumerate(todo, start=1):
     finished_minutes.append(minutes)
     average = sum(finished_minutes) / len(finished_minutes)
     remaining_hours = average * (len(todo) - number) / 60
-    print(f"{tag}: {minutes:.1f} min  |  average {average:.1f} min/model  |  "
-          f"about {remaining_hours:.1f} h left", flush=True)
+    print(
+        f"{tag}: {minutes:.1f} min  |  average {average:.1f} min/model  |  "
+        f"about {remaining_hours:.1f} h left",
+        flush=True,
+    )
 
 print("\nSweep finished. Check results/sweep_failed.txt for any models to rerun.")

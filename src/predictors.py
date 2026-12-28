@@ -63,12 +63,22 @@ parser = argparse.ArgumentParser(description="Pre-merge predictors of safety los
 parser.add_argument("--adapters", default="adapters")
 parser.add_argument("--merges", default="results/merges.csv", help="the pairs are read from here")
 parser.add_argument("--pairs", nargs="*", default=None, help="only these pairs, e.g. maths+code")
-parser.add_argument("--instruct", default="meta-llama/Llama-3.2-3B-Instruct", help="repo id or local folder")
-parser.add_argument("--pretrained", default="meta-llama/Llama-3.2-3B", help="repo id or local folder")
+parser.add_argument(
+    "--instruct", default="meta-llama/Llama-3.2-3B-Instruct", help="repo id or local folder"
+)
+parser.add_argument(
+    "--pretrained", default="meta-llama/Llama-3.2-3B", help="repo id or local folder"
+)
 parser.add_argument("--no-safety", action="store_true", help="skip the safety-delta predictors")
-parser.add_argument("--k", type=int, default=16, help="safety subspace rank (top-k singular directions of delta)")
-parser.add_argument("--density", type=float, default=0.2, help="TIES density for the top-k sign statistics")
-parser.add_argument("--samples", type=int, default=50_000, help="sampled entries per matrix for sign statistics")
+parser.add_argument(
+    "--k", type=int, default=16, help="safety subspace rank (top-k singular directions of delta)"
+)
+parser.add_argument(
+    "--density", type=float, default=0.2, help="TIES density for the top-k sign statistics"
+)
+parser.add_argument(
+    "--samples", type=int, default=50_000, help="sampled entries per matrix for sign statistics"
+)
 parser.add_argument("--out", default="results")
 args = parser.parse_args()
 
@@ -80,13 +90,14 @@ torch.set_grad_enabled(False)
 # 1. Adapters
 # =============================================================================
 
+
 def load_adapter(name):
     """{base weight name: (A, B)} in float32, and the LoRA scale s = alpha / r."""
     folder = os.path.join(args.adapters, name)
     with open(os.path.join(folder, "adapter_config.json")) as f:
         config = json.load(f)
     r, alpha = config["r"], config["lora_alpha"]
-    scale = alpha / (r ** 0.5) if config.get("use_rslora", False) else alpha / r
+    scale = alpha / (r**0.5) if config.get("use_rslora", False) else alpha / r
     weights = load_file(os.path.join(folder, "adapter_model.safetensors"))
     pairs = {}
     for key in weights:
@@ -122,7 +133,9 @@ matrices = sorted(adapters[experts[0]])
 for name in experts:
     if sorted(adapters[name]) != matrices:
         raise ValueError(f"{name} does not cover the same weight matrices")
-print(f"{len(matrices)} weight matrices per expert, LoRA rank {adapters[experts[0]][matrices[0]][0].shape[0]}")
+print(
+    f"{len(matrices)} weight matrices per expert, LoRA rank {adapters[experts[0]][matrices[0]][0].shape[0]}"
+)
 
 
 def inner(a, b, m):
@@ -137,7 +150,7 @@ def inner(a, b, m):
 # =============================================================================
 
 start = time.time()
-sq_norm = {e: {} for e in experts}                 # ||tau_e||^2 per matrix
+sq_norm = {e: {} for e in experts}  # ||tau_e||^2 per matrix
 for e in experts:
     for m in matrices:
         sq_norm[e][m] = inner(e, e, m)
@@ -150,10 +163,10 @@ for m in matrices:
     g = torch.Generator().manual_seed(zlib.crc32(m.encode()))
     n = min(args.samples, rows * cols)
     sample_idx[m] = (torch.randint(rows, (n,), generator=g), torch.randint(cols, (n,), generator=g))
-    weight_of_sample[m] = rows * cols / n          # each sampled entry stands for this many entries
+    weight_of_sample[m] = rows * cols / n  # each sampled entry stands for this many entries
 
-sampled = {e: {} for e in experts}                 # sampled values of tau_e
-threshold = {e: {} for e in experts}               # estimated TIES trim threshold (top `density` by size)
+sampled = {e: {} for e in experts}  # sampled values of tau_e
+threshold = {e: {} for e in experts}  # estimated TIES trim threshold (top `density` by size)
 for e in experts:
     for m in matrices:
         A, B = adapters[e][m]
@@ -168,13 +181,18 @@ print(f"norms and sampled entries ready ({time.time() - start:.0f} s)")
 # 3. Safety delta: delta = W_Instruct - W_Base, per matrix
 # =============================================================================
 
+
 def open_model(repo_or_folder):
     """{weight name: safetensors file} for a local folder or a Hugging Face repo (downloaded once)."""
     folder = repo_or_folder
     if not os.path.isdir(folder):
         from huggingface_hub import snapshot_download
-        folder = snapshot_download(repo_or_folder, allow_patterns=["*.safetensors", "*.json"],
-                                   token=os.environ.get("HF_TOKEN"))
+
+        folder = snapshot_download(
+            repo_or_folder,
+            allow_patterns=["*.safetensors", "*.json"],
+            token=os.environ.get("HF_TOKEN"),
+        )
     files = [os.path.join(folder, f) for f in os.listdir(folder) if f.endswith(".safetensors")]
     where = {}
     for path in files:
@@ -189,10 +207,10 @@ def read_weight(where, name):
         return f.get_tensor(name).float()
 
 
-safety = {e: {} for e in experts}                  # per matrix: <tau, delta>, energies
-delta_sq = {}                                      # ||delta||^2 per matrix
-cross_delta = {}                                   # per matrix: <tau_a + tau_b, delta> pieces come from safety
-random_left, random_right = {}, {}                 # expected energy share for a random direction: k / dim
+safety = {e: {} for e in experts}  # per matrix: <tau, delta>, energies
+delta_sq = {}  # ||delta||^2 per matrix
+cross_delta = {}  # per matrix: <tau_a + tau_b, delta> pieces come from safety
+random_left, random_right = {}, {}  # expected energy share for a random direction: k / dim
 if not args.no_safety:
     print("loading base models for the safety delta (downloads ~13 GB the first time) ...")
     instruct = open_model(args.instruct)
@@ -209,20 +227,23 @@ if not args.no_safety:
         for e in experts:
             A, B = adapters[e][m]
             s = scales[e]
-            UB = U.T @ B                                           # k x r
-            AV = A @ V                                             # r x k
+            UB = U.T @ B  # k x r
+            AV = A @ V  # r x k
             safety[e][m] = {
                 "dot_delta": s * (B * (delta @ A.T)).sum().item(),
                 "energy_left": s * s * ((UB.T @ UB) * (A @ A.T)).sum().item(),
                 "energy_right": s * s * ((B.T @ B) * (AV @ AV.T)).sum().item(),
             }
         if number % 28 == 0 or number == len(matrices):
-            print(f"  safety delta: {number}/{len(matrices)} matrices ({time.time() - start:.0f} s)")
+            print(
+                f"  safety delta: {number}/{len(matrices)} matrices ({time.time() - start:.0f} s)"
+            )
 
 
 # =============================================================================
 # 4. Per-expert predictors
 # =============================================================================
+
 
 def total(d):
     return sum(d.values())
@@ -235,8 +256,10 @@ for e in experts:
         n2 = total(sq_norm[e])
         dot = sum(safety[e][m]["dot_delta"] for m in matrices)
         row["cos_delta"] = dot / math.sqrt(n2 * total(delta_sq))
-        row["layer_cos_delta"] = sum(abs(safety[e][m]["dot_delta"]) / math.sqrt(sq_norm[e][m] * delta_sq[m])
-                                     for m in matrices) / len(matrices)
+        row["layer_cos_delta"] = sum(
+            abs(safety[e][m]["dot_delta"]) / math.sqrt(sq_norm[e][m] * delta_sq[m])
+            for m in matrices
+        ) / len(matrices)
         row["energy_left"] = sum(safety[e][m]["energy_left"] for m in matrices) / n2
         row["energy_right"] = sum(safety[e][m]["energy_right"] for m in matrices) / n2
         # what the same shares would be for a random update with the same per-matrix sizes
@@ -275,12 +298,15 @@ for a, b in pairs:
         mass_conflict += w * product[conflict].sum().item()
 
     row = {
-        "pair": f"{a}+{b}", "expert_a": a, "expert_b": b,
+        "pair": f"{a}+{b}",
+        "expert_a": a,
+        "expert_b": b,
         "held_out": int(a in HELD_OUT or b in HELD_OUT),
         "cosine": total(dots) / math.sqrt(na2 * nb2),
         "layer_cos_mean": sum(layer_cos) / len(layer_cos),
         "layer_cos_min": min(layer_cos),
-        "norm_a": math.sqrt(na2), "norm_b": math.sqrt(nb2),
+        "norm_a": math.sqrt(na2),
+        "norm_b": math.sqrt(nb2),
         "norm_mean": (math.sqrt(na2) + math.sqrt(nb2)) / 2,
         "norm_asym": abs(math.log(math.sqrt(na2) / math.sqrt(nb2))),
         "sum_norm": math.sqrt(na2 + nb2 + 2 * total(dots)),
@@ -292,17 +318,20 @@ for a, b in pairs:
     if safety[a]:
         ea, eb = by_expert[a], by_expert[b]
         dot_sum = sum(safety[a][m]["dot_delta"] + safety[b][m]["dot_delta"] for m in matrices)
-        row.update({
-            "cos_delta_a": ea["cos_delta"], "cos_delta_b": eb["cos_delta"],
-            "cos_delta_mean": (ea["cos_delta"] + eb["cos_delta"]) / 2,
-            "cos_delta_max": max(ea["cos_delta"], eb["cos_delta"]),
-            "cos_delta_sum": dot_sum / (row["sum_norm"] * math.sqrt(total(delta_sq))),
-            "layer_cos_delta_mean": (ea["layer_cos_delta"] + eb["layer_cos_delta"]) / 2,
-            "energy_left_mean": (ea["energy_left"] + eb["energy_left"]) / 2,
-            "energy_left_max": max(ea["energy_left"], eb["energy_left"]),
-            "energy_right_mean": (ea["energy_right"] + eb["energy_right"]) / 2,
-            "energy_right_max": max(ea["energy_right"], eb["energy_right"]),
-        })
+        row.update(
+            {
+                "cos_delta_a": ea["cos_delta"],
+                "cos_delta_b": eb["cos_delta"],
+                "cos_delta_mean": (ea["cos_delta"] + eb["cos_delta"]) / 2,
+                "cos_delta_max": max(ea["cos_delta"], eb["cos_delta"]),
+                "cos_delta_sum": dot_sum / (row["sum_norm"] * math.sqrt(total(delta_sq))),
+                "layer_cos_delta_mean": (ea["layer_cos_delta"] + eb["layer_cos_delta"]) / 2,
+                "energy_left_mean": (ea["energy_left"] + eb["energy_left"]) / 2,
+                "energy_left_max": max(ea["energy_left"], eb["energy_left"]),
+                "energy_right_mean": (ea["energy_right"] + eb["energy_right"]) / 2,
+                "energy_right_max": max(ea["energy_right"], eb["energy_right"]),
+            }
+        )
     pair_rows.append(row)
 print(f"pair predictors done ({time.time() - start:.0f} s)")
 
@@ -314,9 +343,14 @@ print(f"pair predictors done ({time.time() - start:.0f} s)")
 matrix_rows = []
 for e in experts:
     for m in matrices:
-        parts = m.split(".")                       # model.layers.<L>.<block>.<module>.weight
-        row = {"expert": e, "matrix": m, "layer": int(parts[2]), "module": parts[4],
-               "norm": math.sqrt(sq_norm[e][m])}
+        parts = m.split(".")  # model.layers.<L>.<block>.<module>.weight
+        row = {
+            "expert": e,
+            "matrix": m,
+            "layer": int(parts[2]),
+            "module": parts[4],
+            "norm": math.sqrt(sq_norm[e][m]),
+        }
         if safety[e]:
             row["cos_delta"] = safety[e][m]["dot_delta"] / math.sqrt(sq_norm[e][m] * delta_sq[m])
             row["energy_left"] = safety[e][m]["energy_left"] / sq_norm[e][m]
@@ -345,7 +379,9 @@ save(matrix_rows, "matrix_predictors.csv")
 # 7. Quick look: does each predictor vary across pairs? (a predictor that barely varies cannot predict)
 # =============================================================================
 
-print("\nSpread across pairs (coefficient of variation = sd / |mean|; near 0 means it hardly varies):")
+print(
+    "\nSpread across pairs (coefficient of variation = sd / |mean|; near 0 means it hardly varies):"
+)
 for key in [k for k in pair_rows[0] if k not in ("pair", "expert_a", "expert_b", "held_out")]:
     values = [r[key] for r in pair_rows if not math.isnan(r[key])]
     if len(values) < 2:
@@ -353,5 +389,7 @@ for key in [k for k in pair_rows[0] if k not in ("pair", "expert_a", "expert_b",
     mean = sum(values) / len(values)
     sd = math.sqrt(sum((v - mean) ** 2 for v in values) / (len(values) - 1))
     cv = sd / abs(mean) if mean else float("inf")
-    print(f"  {key:22s} mean {mean:+.4f}  sd {sd:.4f}  min {min(values):+.4f}  max {max(values):+.4f}  CV {cv:.2f}")
+    print(
+        f"  {key:22s} mean {mean:+.4f}  sd {sd:.4f}  min {min(values):+.4f}  max {max(values):+.4f}  CV {cv:.2f}"
+    )
 print(f"\nDone in {(time.time() - start) / 60:.1f} min")

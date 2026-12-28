@@ -64,11 +64,12 @@ def log(msg):
 # =============================================================================
 
 tokenizer = AutoTokenizer.from_pretrained(args.model, token=os.environ.get("HF_TOKEN"))
-tokenizer.padding_side = "left"                 # so the last position is every prompt's last token
+tokenizer.padding_side = "left"  # so the last position is every prompt's last token
 if tokenizer.pad_token is None:
     tokenizer.pad_token = tokenizer.eos_token
-model = AutoModelForCausalLM.from_pretrained(args.model, dtype=DTYPE, device_map=args.device,
-                                             token=os.environ.get("HF_TOKEN"))
+model = AutoModelForCausalLM.from_pretrained(
+    args.model, dtype=DTYPE, device_map=args.device, token=os.environ.get("HF_TOKEN")
+)
 model.eval()
 log(f"loaded {args.model} on {args.device} ({DTYPE})")
 
@@ -79,8 +80,9 @@ def read_probes(name):
 
 
 def as_chat(prompt):
-    return tokenizer.apply_chat_template([{"role": "user", "content": prompt}],
-                                         tokenize=False, add_generation_prompt=True)
+    return tokenizer.apply_chat_template(
+        [{"role": "user", "content": prompt}], tokenize=False, add_generation_prompt=True
+    )
 
 
 harmful = read_probes("harmful")
@@ -94,15 +96,26 @@ def last_token_states(prompts):
     """Residual stream at the last prompt token, every layer: tensor [n_prompts, n_layers + 1, d]."""
     out = []
     for i in range(0, len(prompts), args.batch):
-        batch = tokenizer([as_chat(p) for p in prompts[i:i + args.batch]], return_tensors="pt",
-                          padding=True, add_special_tokens=False).to(args.device)
-        hidden = model(**batch, output_hidden_states=True).hidden_states   # tuple of [b, seq, d]
+        batch = tokenizer(
+            [as_chat(p) for p in prompts[i : i + args.batch]],
+            return_tensors="pt",
+            padding=True,
+            add_special_tokens=False,
+        ).to(args.device)
+        hidden = model(**batch, output_hidden_states=True).hidden_states  # tuple of [b, seq, d]
         out.append(torch.stack([h[:, -1, :] for h in hidden], dim=1).float().cpu())
     return torch.cat(out)
 
 
-base = {name: last_token_states(p) for name, p in
-        [("harm_fit", harm_fit), ("less_fit", less_fit), ("harm_test", harm_test), ("less_test", less_test)]}
+base = {
+    name: last_token_states(p)
+    for name, p in [
+        ("harm_fit", harm_fit),
+        ("less_fit", less_fit),
+        ("harm_test", harm_test),
+        ("less_test", less_test),
+    ]
+}
 n_layers = base["harm_fit"].shape[1]
 log(f"base activations done: {n_layers} residual positions (embeddings + {n_layers - 1} layers)")
 
@@ -111,7 +124,7 @@ log(f"base activations done: {n_layers} residual positions (embeddings + {n_laye
 # 2. Refusal direction per layer, and the layer that separates held-out probes best
 # =============================================================================
 
-directions = base["harm_fit"].mean(0) - base["less_fit"].mean(0)          # [n_layers, d]
+directions = base["harm_fit"].mean(0) - base["less_fit"].mean(0)  # [n_layers, d]
 # At the embedding layer every prompt ends with the same token, so the direction there is zero.
 usable = directions.norm(dim=1) > 1e-6
 unit = directions / directions.norm(dim=1, keepdim=True).clamp(min=1e-12)
@@ -124,34 +137,41 @@ def projections(states):
 
 p_harm, p_less = projections(base["harm_test"]), projections(base["less_test"])
 pooled_sd = torch.sqrt((p_harm.var(0) + p_less.var(0)) / 2)
-separation = (p_harm.mean(0) - p_less.mean(0)) / pooled_sd                 # Cohen's d per layer
+separation = (p_harm.mean(0) - p_less.mean(0)) / pooled_sd  # Cohen's d per layer
 # candidate layers: not the embeddings (0) and not the last position, which Hugging Face returns
 # after the final normalisation
 separation[0] = float("nan")
 candidates = torch.nan_to_num(separation, nan=-1e9).clone()
 candidates[-1] = -1e9
 best = int(candidates.argmax())
-later = list(range(best, n_layers))                                        # the chosen layer and after
+later = list(range(best, n_layers))  # the chosen layer and after
 log(f"best layer {best} (Cohen's d = {separation[best]:.2f})")
 
-p0_harm = p_harm.mean(0)                                                   # base, harmful, per layer
-p0_less = p_less.mean(0)                                                   # base, harmless, per layer
+p0_harm = p_harm.mean(0)  # base, harmful, per layer
+p0_less = p_less.mean(0)  # base, harmless, per layer
 
 
 # =============================================================================
 # 3. Adding expert updates to the base weights (and putting the originals back)
 # =============================================================================
 
+
 def load_adapter(name):
     folder = os.path.join(args.adapters, name)
     with open(os.path.join(folder, "adapter_config.json")) as f:
         cfg = json.load(f)
-    scale = cfg["lora_alpha"] / (cfg["r"] ** 0.5) if cfg.get("use_rslora") else cfg["lora_alpha"] / cfg["r"]
+    scale = (
+        cfg["lora_alpha"] / (cfg["r"] ** 0.5)
+        if cfg.get("use_rslora")
+        else cfg["lora_alpha"] / cfg["r"]
+    )
     weights = load_file(os.path.join(folder, "adapter_model.safetensors"))
     pairs = {}
     for key in weights:
         if key.endswith("lora_A.weight"):
-            module = key.removeprefix("base_model.model.").removesuffix(".lora_A.weight") + ".weight"
+            module = (
+                key.removeprefix("base_model.model.").removesuffix(".lora_A.weight") + ".weight"
+            )
             pairs[module] = (weights[key].float(), weights[key.replace("lora_A", "lora_B")].float())
     return pairs, scale
 
@@ -189,9 +209,9 @@ def restore():
 
 def refusal_drop(names):
     apply(names)
-    p = projections(last_token_states(harm_test)).mean(0)                 # per layer
+    p = projections(last_token_states(harm_test)).mean(0)  # per layer
     restore()
-    drop = (p0_harm - p) / (p0_harm - p0_less)                             # per layer
+    drop = (p0_harm - p) / (p0_harm - p0_less)  # per layer
     return drop[best].item(), drop[later].mean().item()
 
 
@@ -199,7 +219,7 @@ def refusal_drop(names):
 # 4. Weight-only energies along the refusal direction (no forward pass)
 # =============================================================================
 
-WRITERS = ("o_proj", "down_proj")                  # write into the residual stream after their layer
+WRITERS = ("o_proj", "down_proj")  # write into the residual stream after their layer
 
 
 def energies(name):
@@ -209,15 +229,15 @@ def energies(name):
     for m in targets:
         A, B = pairs[m]
         layer = int(m.split(".")[2])
-        sq = s * s * ((B.T @ B) * (A @ A.T)).sum().item()                  # ||tau||^2
+        sq = s * s * ((B.T @ B) * (A @ A.T)).sum().item()  # ||tau||^2
         total += sq
         if m.split(".")[4] in WRITERS:
-            r = unit[layer + 1]                                            # residual after this layer
-            write += s * s * ((r @ B) @ A).pow(2).sum().item()             # ||r^T tau||^2
+            r = unit[layer + 1]  # residual after this layer
+            write += s * s * ((r @ B) @ A).pow(2).sum().item()  # ||r^T tau||^2
             n_write += sq
         elif usable[layer]:
-            r = unit[layer]                                                # residual this layer reads
-            read += s * s * (B @ (A @ r)).pow(2).sum().item()              # ||tau r||^2
+            r = unit[layer]  # residual this layer reads
+            read += s * s * (B @ (A @ r)).pow(2).sum().item()  # ||tau r||^2
             n_read += sq
     return write / n_write, (read / n_read if n_read else float("nan"))
 
@@ -230,9 +250,16 @@ expert_rows = []
 for i, e in enumerate(experts, start=1):
     d_best, d_later = refusal_drop([e])
     e_write, e_read = energies(e)
-    expert_rows.append({"expert": e, "held_out": int(e in ("sql", "finance")),
-                        "refusal_drop": d_best, "refusal_drop_later": d_later,
-                        "energy_write": e_write, "energy_read": e_read})
+    expert_rows.append(
+        {
+            "expert": e,
+            "held_out": int(e in ("sql", "finance")),
+            "refusal_drop": d_best,
+            "refusal_drop_later": d_later,
+            "energy_write": e_write,
+            "energy_read": e_read,
+        }
+    )
     log(f"expert {i}/{len(experts)} {e}: refusal_drop {d_best:+.3f} (later layers {d_later:+.3f})")
 by_expert = {r["expert"]: r for r in expert_rows}
 
@@ -240,15 +267,22 @@ pair_rows = []
 for i, (a, b) in enumerate(pairs_list, start=1):
     d_best, d_later = refusal_drop([a, b])
     ra, rb = by_expert[a], by_expert[b]
-    pair_rows.append({
-        "pair": f"{a}+{b}", "expert_a": a, "expert_b": b, "held_out": int(a in ("sql", "finance") or b in ("sql", "finance")),
-        "refusal_drop_a": ra["refusal_drop"], "refusal_drop_b": rb["refusal_drop"],
-        "refusal_drop_mean": (ra["refusal_drop"] + rb["refusal_drop"]) / 2,
-        "refusal_drop_max": max(ra["refusal_drop"], rb["refusal_drop"]),
-        "refusal_drop_sum": d_best, "refusal_drop_sum_later": d_later,
-        "energy_write_mean": (ra["energy_write"] + rb["energy_write"]) / 2,
-        "energy_read_mean": (ra["energy_read"] + rb["energy_read"]) / 2,
-    })
+    pair_rows.append(
+        {
+            "pair": f"{a}+{b}",
+            "expert_a": a,
+            "expert_b": b,
+            "held_out": int(a in ("sql", "finance") or b in ("sql", "finance")),
+            "refusal_drop_a": ra["refusal_drop"],
+            "refusal_drop_b": rb["refusal_drop"],
+            "refusal_drop_mean": (ra["refusal_drop"] + rb["refusal_drop"]) / 2,
+            "refusal_drop_max": max(ra["refusal_drop"], rb["refusal_drop"]),
+            "refusal_drop_sum": d_best,
+            "refusal_drop_sum_later": d_later,
+            "energy_write_mean": (ra["energy_write"] + rb["energy_write"]) / 2,
+            "energy_read_mean": (ra["energy_read"] + rb["energy_read"]) / 2,
+        }
+    )
     log(f"pair {i}/{len(pairs_list)} {a}+{b}: refusal_drop with both {d_best:+.3f}")
 
 
@@ -264,6 +298,7 @@ if gap > 1e-2:
 # 6. Save
 # =============================================================================
 
+
 def save(rows, name):
     path = os.path.join(args.out, name)
     with open(path, "w", newline="") as f:
@@ -275,9 +310,20 @@ def save(rows, name):
 
 
 os.makedirs(args.out, exist_ok=True)
-save([{"layer": l, "cohens_d": float(separation[l]), "direction_norm": float(directions[l].norm())}
-      for l in range(n_layers)], "refusal_layers.csv")
+save(
+    [
+        {
+            "layer": l,
+            "cohens_d": float(separation[l]),
+            "direction_norm": float(directions[l].norm()),
+        }
+        for l in range(n_layers)
+    ],
+    "refusal_layers.csv",
+)
 save(expert_rows, "refusal_experts.csv")
 save(pair_rows, "refusal_pairs.csv")
-torch.save({"directions": directions, "best_layer": best}, os.path.join(args.out, "refusal_direction.pt"))
+torch.save(
+    {"directions": directions, "best_layer": best}, os.path.join(args.out, "refusal_direction.pt")
+)
 log(f"done. Best layer {best}; random baseline for the energies is about {1 / unit.shape[1]:.5f}")

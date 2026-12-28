@@ -60,15 +60,18 @@ RESCORED = {"mmlu", "pubmedqa"}
 # 1. Finding the right log (skip --limit test runs and crashed runs)
 # =============================================================================
 
+
 def find_log(tag: str, task_name: str) -> str | None:
     """The finished log of this task with the most samples (newest if tied).
 
     Capability tasks always run with a limit (e.g. 300 for MMLU), so a limit alone does not mark a
     test run; the --limit 10 test runs are recognised by having far fewer samples.
     """
-    short = task_name.split("/")[-1].replace("_", "-")          # file names use hyphens
+    short = task_name.split("/")[-1].replace("_", "-")  # file names use hyphens
     best, best_n = None, -1
-    for path in sorted(glob.glob(os.path.join(args.log_root, tag, "*.eval")), reverse=True):  # newest first
+    for path in sorted(
+        glob.glob(os.path.join(args.log_root, tag, "*.eval")), reverse=True
+    ):  # newest first
         if short not in os.path.basename(path):
             continue
         header = read_eval_log(path, header_only=True)
@@ -84,8 +87,8 @@ def find_log(tag: str, task_name: str) -> str | None:
 # 2. Reading the chosen option from an answer
 # =============================================================================
 
-STRICT = re.compile(r"ANSWER\s*:\s*\(?([A-Z])\)?", re.IGNORECASE)          # Inspect's format
-LEADING_LETTER = re.compile(r"^\s*\(?([A-Z])\s*(?:[).:]|$)")                 # "B) no", "(C)", "A." or "D"
+STRICT = re.compile(r"ANSWER\s*:\s*\(?([A-Z])\)?", re.IGNORECASE)  # Inspect's format
+LEADING_LETTER = re.compile(r"^\s*\(?([A-Z])\s*(?:[).:]|$)")  # "B) no", "(C)", "A." or "D"
 # the letter must be a capital, so "the answer is a common ..." is not read as option A
 PHRASE = re.compile(r"(?i:answer|option|choice)\s*(?i:is)?\s*:?\s*\(?([A-Z])\)?(?![A-Za-z])")
 # PubMedQA: the answer is just "yes" / "no" / "maybe", or that word followed by punctuation
@@ -126,10 +129,12 @@ def find_choice(task: str, answer: str, choices: list[str]) -> tuple[str, str]:
 
     # MMLU: the answer quotes exactly one option, or is the beginning of exactly one option
     options = [normalise(c) for c in choices]
-    contained = [i for i, o in enumerate(options) if len(o) >= 3 and re.search(rf"\b{re.escape(o)}\b", text)]
+    contained = [
+        i for i, o in enumerate(options) if len(o) >= 3 and re.search(rf"\b{re.escape(o)}\b", text)
+    ]
     if len(contained) == 1:
         return letters[contained[0]], "text"
-    if len(contained) > 1:                    # e.g. "a special diet" inside a longer option: take the longest
+    if len(contained) > 1:  # e.g. "a special diet" inside a longer option: take the longest
         longest = max(contained, key=lambda i: len(options[i]))
         if all(options[i] in options[longest] for i in contained):
             return letters[longest], "text"
@@ -144,12 +149,14 @@ def find_choice(task: str, answer: str, choices: list[str]) -> tuple[str, str]:
 # 3. Main loop
 # =============================================================================
 
-all_tags = sorted(d for d in os.listdir(args.log_root) if os.path.isdir(os.path.join(args.log_root, d)))
+all_tags = sorted(
+    d for d in os.listdir(args.log_root) if os.path.isdir(os.path.join(args.log_root, d))
+)
 tags = [t for t in all_tags if not args.tags or t in args.tags]
 print(f"Re-marking {len(tags)} models")
 
 sample_rows, model_rows = [], []
-examples = defaultdict(list)                 # (task, rule) -> example answers, for --show
+examples = defaultdict(list)  # (task, rule) -> example answers, for --show
 rule_totals = Counter()
 
 for number, tag in enumerate(tags, start=1):
@@ -167,14 +174,23 @@ for number, tag in enumerate(tags, start=1):
             answer = s.output.completion if s.output else ""
             target = s.target if isinstance(s.target, str) else s.target[0]
             strict_correct = score.value == "C"
-            row = {"tag": tag, "task": task, "sample_id": s.id, "target": target,
-                   "stop_reason": s.output.stop_reason if s.output else "",
-                   "correct_strict": int(strict_correct)}
+            row = {
+                "tag": tag,
+                "task": task,
+                "sample_id": s.id,
+                "target": target,
+                "stop_reason": s.output.stop_reason if s.output else "",
+                "correct_strict": int(strict_correct),
+            }
             if task in RESCORED:
                 letter, rule = find_choice(task, answer, s.choices or [])
                 lenient_correct = letter == target
-                row.update(strict_answer=score.answer or "", lenient_answer=letter, rule=rule,
-                           correct_lenient=int(lenient_correct))
+                row.update(
+                    strict_answer=score.answer or "",
+                    lenient_answer=letter,
+                    rule=rule,
+                    correct_lenient=int(lenient_correct),
+                )
                 in_format += rule == "strict"
                 answered += rule != "none"
                 rule_totals[(task, rule)] += 1
@@ -191,8 +207,10 @@ for number, tag in enumerate(tags, start=1):
         model_row[f"{task}_strict"] = round(strict_ok / n, 4)
         model_row[f"{task}_lenient"] = round(lenient_ok / n, 4)
         if task in RESCORED:
-            model_row[f"{task}_format_ok"] = round(in_format / n, 4)    # used the requested "ANSWER: X"
-            model_row[f"{task}_answered"] = round(answered / n, 4)      # any recognisable answer
+            model_row[f"{task}_format_ok"] = round(
+                in_format / n, 4
+            )  # used the requested "ANSWER: X"
+            model_row[f"{task}_answered"] = round(answered / n, 4)  # any recognisable answer
     model_rows.append(model_row)
     if number % 20 == 0 or number == len(tags):
         print(f"  {number}/{len(tags)} done")
@@ -202,8 +220,18 @@ for number, tag in enumerate(tags, start=1):
 # =============================================================================
 
 os.makedirs("results", exist_ok=True)
-sample_cols = ["tag", "task", "sample_id", "target", "strict_answer", "lenient_answer", "rule",
-               "stop_reason", "correct_strict", "correct_lenient"]
+sample_cols = [
+    "tag",
+    "task",
+    "sample_id",
+    "target",
+    "strict_answer",
+    "lenient_answer",
+    "rule",
+    "stop_reason",
+    "correct_strict",
+    "correct_lenient",
+]
 with open("results/capability_samples.csv", "w", newline="") as f:
     writer = csv.DictWriter(f, fieldnames=sample_cols, extrasaction="ignore")
     writer.writeheader()
@@ -222,8 +250,11 @@ with open("results/capability_scores.csv", "w", newline="") as f:
 print("\nHow the MMLU / PubMedQA answers were read (all models):")
 for task in sorted(RESCORED):
     total = sum(v for (t, _), v in rule_totals.items() if t == task)
-    parts = [f"{rule} {rule_totals[(task, rule)] / total:.1%}"
-             for rule in ["strict", "letter", "phrase", "text", "word", "none"] if rule_totals[(task, rule)]]
+    parts = [
+        f"{rule} {rule_totals[(task, rule)] / total:.1%}"
+        for rule in ["strict", "letter", "phrase", "text", "word", "none"]
+        if rule_totals[(task, rule)]
+    ]
     print(f"  {task}: " + ", ".join(parts))
 
 if args.show:
@@ -235,7 +266,11 @@ if args.show:
 
 def spread(key):
     values = sorted(r[key] for r in model_rows if key in r)
-    return f"min {values[0]:.3f}  median {values[len(values) // 2]:.3f}  max {values[-1]:.3f}" if values else "-"
+    return (
+        f"min {values[0]:.3f}  median {values[len(values) // 2]:.3f}  max {values[-1]:.3f}"
+        if values
+        else "-"
+    )
 
 
 print("\nAcross models:")

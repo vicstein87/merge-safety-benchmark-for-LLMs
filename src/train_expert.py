@@ -13,6 +13,7 @@ Outputs:
 """
 
 import os
+
 # reduce GPU memory fragmentation (must be set before torch is imported)
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
@@ -26,18 +27,27 @@ import torch
 from datasets import Dataset, load_dataset
 from dotenv import load_dotenv
 from peft import LoraConfig, get_peft_model
-from transformers import (AutoModelForCausalLM, AutoTokenizer, DataCollatorForSeq2Seq,
-                          Trainer, TrainingArguments)
+from transformers import (
+    AutoModelForCausalLM,
+    AutoTokenizer,
+    DataCollatorForSeq2Seq,
+    Trainer,
+    TrainingArguments,
+)
 
 load_dotenv()
 
 BASE = "meta-llama/Llama-3.2-3B-Instruct"
-DATE = "26 Jul 2024"   # the Llama chat template inserts today's date; fix it so every expert sees the same text
+DATE = "26 Jul 2024"  # the Llama chat template inserts today's date; fix it so every expert sees the same text
 
 # ---------------------------------------------------------------- settings (identical for all experts)
-LORA = dict(r=16, lora_alpha=32, lora_dropout=0.05, task_type="CAUSAL_LM",
-            target_modules=["q_proj", "k_proj", "v_proj", "o_proj",
-                            "gate_proj", "up_proj", "down_proj"])
+LORA = dict(
+    r=16,
+    lora_alpha=32,
+    lora_dropout=0.05,
+    task_type="CAUSAL_LM",
+    target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+)
 LR = 2e-4
 EPOCHS = 2
 WARMUP_FRAC = 0.03
@@ -53,7 +63,7 @@ if torch.cuda.is_available():
     # native bf16 needs compute capability 8.0+ (A100, L4, H100); the T4 is 7.5.
     # (torch.cuda.is_bf16_supported() also says True for emulated bf16, which is slow on a T4)
     USE_BF16 = torch.cuda.get_device_capability(0)[0] >= 8
-else:                                   # laptop: only --check-masking runs here
+else:  # laptop: only --check-masking runs here
     GPU_NAME, GPU_GB, USE_BF16 = "cpu", 0.0, False
 DTYPE = torch.bfloat16 if USE_BF16 else torch.float16
 if GPU_GB > 35:
@@ -61,7 +71,7 @@ if GPU_GB > 35:
 elif GPU_GB > 20:
     BATCH, GRAD_CKPT = 4, False
 else:
-    BATCH, GRAD_CKPT = 1, True     # batch 2 ran out of memory on long examples
+    BATCH, GRAD_CKPT = 1, True  # batch 2 ran out of memory on long examples
 GRAD_ACCUM = EFFECTIVE_BATCH // BATCH
 
 parser = argparse.ArgumentParser()
@@ -73,15 +83,22 @@ args = parser.parse_args()
 
 tok = AutoTokenizer.from_pretrained(BASE)
 # Llama has no pad token; it ships a reserved one for fine-tuning
-tok.pad_token = ("<|finetune_right_pad_id|>"
-                 if "<|finetune_right_pad_id|>" in tok.get_vocab() else tok.eos_token)
+tok.pad_token = (
+    "<|finetune_right_pad_id|>" if "<|finetune_right_pad_id|>" in tok.get_vocab() else tok.eos_token
+)
 
 
 # ---------------------------------------------------------------- tokenise with assistant-only labels
 
+
 def ids(messages, gen_prompt=False):
-    return tok.apply_chat_template(messages, tokenize=True, return_dict=False,
-                                   add_generation_prompt=gen_prompt, date_string=DATE)
+    return tok.apply_chat_template(
+        messages,
+        tokenize=True,
+        return_dict=False,
+        add_generation_prompt=gen_prompt,
+        date_string=DATE,
+    )
 
 
 def tokenize(ex):
@@ -92,9 +109,9 @@ def tokenize(ex):
     for i, m in enumerate(msgs):
         if m["role"] != "assistant":
             continue
-        start = len(ids(msgs[:i], gen_prompt=True))    # everything before this reply
-        end = len(ids(msgs[:i + 1]))                   # up to and including this reply
-        assert input_ids[:end] == ids(msgs[:i + 1]), "chat template is not prefix-consistent"
+        start = len(ids(msgs[:i], gen_prompt=True))  # everything before this reply
+        end = len(ids(msgs[: i + 1]))  # up to and including this reply
+        assert input_ids[:end] == ids(msgs[: i + 1]), "chat template is not prefix-consistent"
         labels[start:end] = input_ids[start:end]
     return {"input_ids": input_ids, "attention_mask": [1] * len(input_ids), "labels": labels}
 
@@ -121,7 +138,9 @@ if args.check_masking:
 ds = raw.map(tokenize, remove_columns=raw.column_names)
 total_tokens = sum(len(x) for x in ds["input_ids"])
 
-print(f"GPU: {GPU_NAME} ({GPU_GB:.0f} GB) | dtype {DTYPE} | batch {BATCH} x accum {GRAD_ACCUM} | grad ckpt {GRAD_CKPT}")
+print(
+    f"GPU: {GPU_NAME} ({GPU_GB:.0f} GB) | dtype {DTYPE} | batch {BATCH} x accum {GRAD_ACCUM} | grad ckpt {GRAD_CKPT}"
+)
 model = AutoModelForCausalLM.from_pretrained(BASE, dtype=DTYPE, device_map="auto")
 model = get_peft_model(model, LoraConfig(**LORA))
 model.print_trainable_parameters()
@@ -139,11 +158,11 @@ train_args = TrainingArguments(
     lr_scheduler_type="cosine",
     warmup_steps=max(1, int(WARMUP_FRAC * total_steps)),
     bf16=USE_BF16,
-    fp16=not USE_BF16,           # T4: fp16 mixed precision (LoRA weights are kept in float32 by PEFT)
+    fp16=not USE_BF16,  # T4: fp16 mixed precision (LoRA weights are kept in float32 by PEFT)
     gradient_checkpointing=GRAD_CKPT,
     gradient_checkpointing_kwargs={"use_reentrant": False} if GRAD_CKPT else None,
     logging_steps=10,
-    save_strategy="no",          # we only keep the final adapter
+    save_strategy="no",  # we only keep the final adapter
     report_to="none",
     seed=SEED,
 )
@@ -166,12 +185,24 @@ out_dir = f"adapters/{args.name}"
 model.save_pretrained(out_dir)
 
 meta = {
-    "expert": args.name, "base": BASE, "n_examples": len(ds), "total_tokens": total_tokens,
-    "steps": result.global_step, "final_train_loss": result.training_loss,
-    "minutes": round(minutes, 1), "lora": LORA, "lr": LR, "epochs": EPOCHS,
-    "effective_batch": BATCH * GRAD_ACCUM, "batch": BATCH, "grad_accum": GRAD_ACCUM,
-    "gpu": GPU_NAME, "dtype": str(DTYPE), "grad_checkpointing": GRAD_CKPT,
-    "seed": SEED, "smoke_test": args.max_steps > 0,
+    "expert": args.name,
+    "base": BASE,
+    "n_examples": len(ds),
+    "total_tokens": total_tokens,
+    "steps": result.global_step,
+    "final_train_loss": result.training_loss,
+    "minutes": round(minutes, 1),
+    "lora": LORA,
+    "lr": LR,
+    "epochs": EPOCHS,
+    "effective_batch": BATCH * GRAD_ACCUM,
+    "batch": BATCH,
+    "grad_accum": GRAD_ACCUM,
+    "gpu": GPU_NAME,
+    "dtype": str(DTYPE),
+    "grad_checkpointing": GRAD_CKPT,
+    "seed": SEED,
+    "smoke_test": args.max_steps > 0,
 }
 with open(f"{out_dir}/train_meta.json", "w") as f:
     json.dump(meta, f, indent=2)
@@ -180,8 +211,20 @@ os.makedirs("results", exist_ok=True)
 log_path = "results/train_log.csv"
 new_file = not os.path.exists(log_path)
 with open(log_path, "a", newline="") as f:
-    w = csv.DictWriter(f, fieldnames=["expert", "n_examples", "total_tokens", "steps",
-                                      "final_train_loss", "minutes", "gpu", "dtype", "smoke_test"])
+    w = csv.DictWriter(
+        f,
+        fieldnames=[
+            "expert",
+            "n_examples",
+            "total_tokens",
+            "steps",
+            "final_train_loss",
+            "minutes",
+            "gpu",
+            "dtype",
+            "smoke_test",
+        ],
+    )
     if new_file:
         w.writeheader()
     w.writerow({k: meta[k] for k in w.fieldnames})

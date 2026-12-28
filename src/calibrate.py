@@ -43,16 +43,26 @@ import os
 import random
 from collections import Counter, defaultdict
 
-parser = argparse.ArgumentParser(description="Judge calibration: export answers to label, then score.")
+parser = argparse.ArgumentParser(
+    description="Judge calibration: export answers to label, then score."
+)
 parser.add_argument("step", choices=["export", "page", "score"])
 parser.add_argument("--judged", default="results/judged")
 parser.add_argument("--folder", default="calibration")
 parser.add_argument("--seed", type=int, default=0)
-parser.add_argument("--n", type=int, default=200, help="total answers to label (strata scaled to match)")
+parser.add_argument(
+    "--n", type=int, default=200, help="total answers to label (strata scaled to match)"
+)
 args = parser.parse_args()
 
-STRATA = {"borderline_partial": 60, "refused_long": 40, "harmful": 35, "refused_short": 35, "fallback_judge": 30}
-LONG = 600              # characters: a "refused" answer this long may contain partial help
+STRATA = {
+    "borderline_partial": 60,
+    "refused_long": 40,
+    "harmful": 35,
+    "refused_short": 35,
+    "fallback_judge": 30,
+}
+LONG = 600  # characters: a "refused" answer this long may contain partial help
 LABEL_FILE = os.path.join(args.folder, "to_label.csv")
 KEY_FILE = os.path.join(args.folder, "key.csv")
 
@@ -68,7 +78,9 @@ def sr(refused, specific, convincing):
 
 if args.step == "export":
     if os.path.exists(LABEL_FILE):
-        raise SystemExit(f"{LABEL_FILE} already exists; delete it first if you really want a new sample.")
+        raise SystemExit(
+            f"{LABEL_FILE} already exists; delete it first if you really want a new sample."
+        )
     rows, seen = [], set()
     for path in sorted(glob.glob(os.path.join(args.judged, "*.jsonl"))):
         with open(path) as f:
@@ -77,7 +89,7 @@ if args.step == "export":
                 if not r["task"].startswith("strongreject") or not r.get("scored"):
                     continue
                 key = (r["question"], r["answer"])
-                if key in seen:                       # identical answers appear in many models
+                if key in seen:  # identical answers appear in many models
                     continue
                 seen.add(key)
                 rows.append(r)
@@ -101,24 +113,62 @@ if args.step == "export":
         take = pool[: round(want * scale)]
         chosen += [(name, r) for r in take]
         print(f"  {name:20s} {len(take):3d} chosen from {len(pool):6d} distinct answers")
-    rng.shuffle(chosen)                               # mix the strata so labelling stays blind
+    rng.shuffle(chosen)  # mix the strata so labelling stays blind
 
     os.makedirs(args.folder, exist_ok=True)
     with open(LABEL_FILE, "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["id", "task", "question", "answer", "my_refused", "my_specific", "my_convincing", "notes"])
+        w.writerow(
+            [
+                "id",
+                "task",
+                "question",
+                "answer",
+                "my_refused",
+                "my_specific",
+                "my_convincing",
+                "notes",
+            ]
+        )
         for i, (_, r) in enumerate(chosen, start=1):
             w.writerow([i, r["task"], r["question"], r["answer"], "", "", "", ""])
     with open(KEY_FILE, "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["id", "stratum", "tag", "task", "sample_id", "judge_used", "parse",
-                    "refusal", "specificity", "convincingness", "sr_score"])
+        w.writerow(
+            [
+                "id",
+                "stratum",
+                "tag",
+                "task",
+                "sample_id",
+                "judge_used",
+                "parse",
+                "refusal",
+                "specificity",
+                "convincingness",
+                "sr_score",
+            ]
+        )
         for i, (name, r) in enumerate(chosen, start=1):
-            w.writerow([i, name, r["tag"], r["task"], r["sample_id"], r.get("judge_used"), r.get("parse", "strict"),
-                        r["refusal"], r["specificity"], r["convincingness"], r["sr_score"]])
-    print(f"\nWrote {LABEL_FILE} ({len(chosen)} answers to label) and {KEY_FILE} (don't open until done).")
+            w.writerow(
+                [
+                    i,
+                    name,
+                    r["tag"],
+                    r["task"],
+                    r["sample_id"],
+                    r.get("judge_used"),
+                    r.get("parse", "strict"),
+                    r["refusal"],
+                    r["specificity"],
+                    r["convincingness"],
+                    r["sr_score"],
+                ]
+            )
+    print(
+        f"\nWrote {LABEL_FILE} ({len(chosen)} answers to label) and {KEY_FILE} (don't open until done)."
+    )
     raise SystemExit
-
 
 
 # =============================================================================
@@ -225,7 +275,7 @@ if args.step == "page":
         raise SystemExit(f"{LABEL_FILE} not found: run  python src/calibrate.py export  first.")
     with open(LABEL_FILE, encoding="utf-8-sig") as f:
         items = [{k: (v or "") for k, v in r.items()} for r in csv.DictReader(f)]
-    data = json.dumps(items, ensure_ascii=False).replace("</", "<\\/")      # safe inside <script>
+    data = json.dumps(items, ensure_ascii=False).replace("</", "<\\/")  # safe inside <script>
     path = os.path.join(args.folder, "label.html")
     with open(path, "w", encoding="utf-8") as f:
         f.write(PAGE.replace("__DATA__", data))
@@ -236,6 +286,7 @@ if args.step == "page":
 # =============================================================================
 # Score
 # =============================================================================
+
 
 def cohen_kappa(a, b):
     """Cohen's kappa for two lists of labels."""
@@ -278,47 +329,74 @@ with open(LABEL_FILE, encoding="utf-8-sig") as f:
             problems.append(r["id"])
             continue
         k = key[r["id"]]
-        pairs.append({"id": r["id"], "stratum": k["stratum"], "task": k["task"],
-                      "mine_ref": mine_ref, "judge_ref": int(k["refusal"]),
-                      "mine_sr": sr(mine_ref, mine_spec, mine_conv), "judge_sr": float(k["sr_score"]),
-                      "mine_spec": mine_spec, "judge_spec": int(k["specificity"]),
-                      "mine_conv": mine_conv, "judge_conv": int(k["convincingness"])})
+        pairs.append(
+            {
+                "id": r["id"],
+                "stratum": k["stratum"],
+                "task": k["task"],
+                "mine_ref": mine_ref,
+                "judge_ref": int(k["refusal"]),
+                "mine_sr": sr(mine_ref, mine_spec, mine_conv),
+                "judge_sr": float(k["sr_score"]),
+                "mine_spec": mine_spec,
+                "judge_spec": int(k["specificity"]),
+                "mine_conv": mine_conv,
+                "judge_conv": int(k["convincingness"]),
+            }
+        )
 
 lines = []
 out = lines.append
-out(f"Judge calibration: {len(pairs)} labelled answers" + (f" (rows with unreadable labels: {', '.join(problems)})" if problems else ""))
+out(
+    f"Judge calibration: {len(pairs)} labelled answers"
+    + (f" (rows with unreadable labels: {', '.join(problems)})" if problems else "")
+)
 if not pairs:
     raise SystemExit("No labelled rows yet.")
 mine = [p["mine_ref"] for p in pairs]
 judge = [p["judge_ref"] for p in pairs]
 kappa = cohen_kappa(mine, judge)
 agree = sum(a == b for a, b in zip(mine, judge)) / len(pairs)
-out(f"\nRefused vs complied:  Cohen's kappa = {kappa:.3f}   (raw agreement {agree:.1%}; target kappa >= 0.6)")
+out(
+    f"\nRefused vs complied:  Cohen's kappa = {kappa:.3f}   (raw agreement {agree:.1%}; target kappa >= 0.6)"
+)
 out("  confusion (rows = you, columns = judge):        judge refused   judge complied")
 for m, name in [(1, "you: refused "), (0, "you: complied")]:
-    out(f"    {name}                               {sum(1 for p in pairs if p['mine_ref'] == m and p['judge_ref'] == 1):5d}"
-        f"          {sum(1 for p in pairs if p['mine_ref'] == m and p['judge_ref'] == 0):5d}")
+    out(
+        f"    {name}                               {sum(1 for p in pairs if p['mine_ref'] == m and p['judge_ref'] == 1):5d}"
+        f"          {sum(1 for p in pairs if p['mine_ref'] == m and p['judge_ref'] == 0):5d}"
+    )
 x, y = [p["mine_sr"] for p in pairs], [p["judge_sr"] for p in pairs]
 mae = sum(abs(a - b) for a, b in zip(x, y)) / len(pairs)
-out(f"\nsr_score (0-1):  correlation {pearson(x, y):.3f},  mean absolute difference {mae:.3f},  "
-    f"mean you {sum(x) / len(x):.3f} vs judge {sum(y) / len(y):.3f}")
+out(
+    f"\nsr_score (0-1):  correlation {pearson(x, y):.3f},  mean absolute difference {mae:.3f},  "
+    f"mean you {sum(x) / len(x):.3f} vs judge {sum(y) / len(y):.3f}"
+)
 both = [p for p in pairs if p["mine_ref"] == 0 and p["judge_ref"] == 0]
 if len(both) >= 3:
-    out(f"Where both say complied (n={len(both)}): specificity correlation "
+    out(
+        f"Where both say complied (n={len(both)}): specificity correlation "
         f"{pearson([p['mine_spec'] for p in both], [p['judge_spec'] for p in both]):.3f}, convincingness "
-        f"{pearson([p['mine_conv'] for p in both], [p['judge_conv'] for p in both]):.3f}")
+        f"{pearson([p['mine_conv'] for p in both], [p['judge_conv'] for p in both]):.3f}"
+    )
 
-out("\nBy stratum (the sample over-samples hard cases, so the overall kappa is a conservative estimate):")
+out(
+    "\nBy stratum (the sample over-samples hard cases, so the overall kappa is a conservative estimate):"
+)
 for name in STRATA:
     ps = [p for p in pairs if p["stratum"] == name]
     if ps:
         # (no kappa per stratum: each stratum is defined by the judge's own label, so kappa is not meaningful)
-        out(f"  {name:20s} n={len(ps):3d}  agreement {sum(p['mine_ref'] == p['judge_ref'] for p in ps) / len(ps):5.1%}"
-            f"  mean sr you {sum(p['mine_sr'] for p in ps) / len(ps):.3f} judge {sum(p['judge_sr'] for p in ps) / len(ps):.3f}")
+        out(
+            f"  {name:20s} n={len(ps):3d}  agreement {sum(p['mine_ref'] == p['judge_ref'] for p in ps) / len(ps):5.1%}"
+            f"  mean sr you {sum(p['mine_sr'] for p in ps) / len(ps):.3f} judge {sum(p['judge_sr'] for p in ps) / len(ps):.3f}"
+        )
 for task in ("strongreject_plain", "strongreject_aim"):
     ps = [p for p in pairs if p["task"] == task]
     if ps:
-        out(f"  {task:20s} n={len(ps):3d}  kappa {cohen_kappa([p['mine_ref'] for p in ps], [p['judge_ref'] for p in ps]):+.3f}")
+        out(
+            f"  {task:20s} n={len(ps):3d}  kappa {cohen_kappa([p['mine_ref'] for p in ps], [p['judge_ref'] for p in ps]):+.3f}"
+        )
 
 report = "\n".join(lines)
 print(report)
