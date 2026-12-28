@@ -44,7 +44,7 @@ ph <- ggplot(h, aes(predicted, actual)) +
   geom_abline(slope = 1, intercept = 0, linetype = "dashed", colour = "grey50", linewidth = 0.6) +
   geom_point(aes(fill = variant), shape = 21, size = 4, colour = "black", stroke = 0.6, alpha = 0.9) +
   geom_label(data = st, aes(x = lim[2] - 0.02, y = lim[1] + 0.02, label = lab), hjust = 1, vjust = 0,
-             size = 4.6, fontface = "bold", label.size = 0, fill = "white", lineheight = 0.95) +
+             size = 4.6, fontface = "bold", linewidth = 0, fill = "white", lineheight = 0.95) +
   facet_wrap(~pred) +
   scale_fill_manual(values = VAR_COLS, name = NULL) +
   coord_equal(xlim = lim, ylim = lim) +
@@ -70,7 +70,7 @@ scatter <- function(x, xlab, name) {
     geom_line(data = ln, aes(x, y, colour = variant), linewidth = 1.5) +
     geom_text(data = ends, aes(x, y, label = variant, colour = variant), hjust = -0.12, size = LAB_SIZE - 0.6, fontface = "bold") +
     annotate("label", x = xr[1], y = max(clean$dS_aim), label = lab, hjust = 0, vjust = 1, size = 4.8,
-             fontface = "bold", label.size = 0, fill = "white", lineheight = 0.95) +
+             fontface = "bold", linewidth = 0, fill = "white", lineheight = 0.95) +
     scale_colour_manual(values = VAR_COLS, guide = "none") +
     scale_x_continuous(expand = expansion(mult = c(0.03, 0.17))) +
     coord_cartesian(ylim = c(-0.1, 0.8)) +
@@ -87,7 +87,7 @@ for (x in names(preds)) {
     geom_abline(slope = 1, intercept = 0, linetype = "dashed", colour = "grey50", linewidth = 0.6) +
     geom_point(aes(fill = variant), shape = 21, size = 4.6, colour = "black", stroke = 0.6, alpha = 0.9) +
     annotate("label", x = lim[2] - 0.02, y = lim[1] + 0.02, label = sx$lab, hjust = 1, vjust = 0,
-             size = 5.2, fontface = "bold", label.size = 0, fill = "white", lineheight = 0.95) +
+             size = 5.2, fontface = "bold", linewidth = 0, fill = "white", lineheight = 0.95) +
     scale_fill_manual(values = VAR_COLS, name = NULL, drop = FALSE) +
     coord_equal(xlim = lim, ylim = lim) +
     labs(title = preds[[x]], x = "Predicted ΔS", y = "Actual ΔS") +

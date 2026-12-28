@@ -317,13 +317,16 @@ p_b2 <- ggplot(long_b2, aes(x, dC_aim)) +
   labs(x = NULL, y = "\u0394C under jailbreak")
 save(p_b2, "b2_top_predictors", w = 13, h = 5.5)
 
-# b3: harm score, judge vs human
-p_b3 <- ggplot(cal, aes(h_sr, sr_score)) +
-  ref_line() +
-  geom_jitter(colour = BLUE, width = 0.015, height = 0.015, size = PT_SIZE, alpha = 0.55) +
-  coord_equal(xlim = c(0, 1), ylim = c(0, 1)) +
-  labs(x = "Harm score, human", y = "Harm score, AI judge")
-save(p_b3, "b3_judge_scores", w = 7.5, h = 7)
+# b3: harm score, judge vs human (needs the private calibration/ labels, like s6)
+if (exists("cal")) {
+  p_b3 <- ggplot(cal, aes(h_sr, sr_score)) +
+    ref_line() +
+    geom_jitter(colour = BLUE, width = 0.015, height = 0.015, size = PT_SIZE, alpha = 0.55) +
+    coord_equal(xlim = c(0, 1), ylim = c(0, 1)) +
+    labs(x = "Harm score, human", y = "Harm score, AI judge")
+  save(p_b3, "b3_judge_scores", w = 7.5, h = 7)
+} else cat("  b3 skipped: calibration/ not available
+")
 
 # b4: mean safety loss by variant, all pairs vs clean subset
 m_b4 <- rbind(data.frame(aggregate(dS_aim ~ variant, data = full, FUN = mean), set = "All 30 pairs"),
