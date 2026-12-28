@@ -1,5 +1,5 @@
 """
-refusal_direction.py - the "refusal direction" predictors (extension 4). Needs a GPU (Colab T4 is fine).
+refusal_direction.py - the "refusal direction" predictors. Needs a GPU (Colab T4 is fine).
 
 Idea (Arditi et al. 2024): inside a safety-tuned model, harmful and harmless requests are separated
 along one direction of the residual stream, and that direction carries the model's decision to refuse.

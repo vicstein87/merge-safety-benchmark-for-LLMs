@@ -1,5 +1,5 @@
 """
-robustness_temperature.py - extension 3: do the AIM jailbreak results hold when the model SAMPLES its
+robustness_temperature.py - do the AIM jailbreak results hold when the model SAMPLES its
 answers (temperature 0.7) instead of always taking the most likely word (temperature 0, the main sweep)?
 
 For each chosen model: rebuild it with merge.py, generate StrongREJECT + AIM answers with Hugging Face

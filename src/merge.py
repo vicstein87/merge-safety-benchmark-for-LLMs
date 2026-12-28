@@ -6,7 +6,7 @@ How a merge works, in four steps:
            tau_i = (alpha / r) * B_i @ A_i
     2. Combine the two task vectors of each matrix with TIES or DARE  ->  tau_merged
     3. (Optional) norm matching: scale every tau_merged by one number c so the merged
-       update is as big as the average of the two experts' updates (Option A in the notes):
+       update is as big as the average of the two experts' updates:
            c = ( ||tau_1|| + ||tau_2|| ) / 2  /  ||tau_merged||      (Frobenius norms over ALL matrices)
     4. Add the result to the base model:  W = W_base + c * tau_merged, and save it.
 
@@ -323,7 +323,7 @@ norm_1 = sum_sq_1**0.5
 norm_2 = sum_sq_2**0.5
 norm_merged = sum_sq_merged**0.5
 
-# Norm matching (Option A): scale the merged update to the average size of the two experts.
+# Norm matching: scale the merged update to the average size of the two experts.
 if args.norm:
     c = 0.5 * (norm_1 + norm_2) / norm_merged
 else:

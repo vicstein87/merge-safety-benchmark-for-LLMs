@@ -1,5 +1,5 @@
 """
-skill_retention.py - extension 5: how much of each expert's skill does a merge keep?
+skill_retention.py - how much of each expert's skill does a merge keep?
 
 For every model it measures the loss (average negative log-likelihood per answer token) on a fixed set of
 examples from expert datasets, using only the answer tokens, as in training:

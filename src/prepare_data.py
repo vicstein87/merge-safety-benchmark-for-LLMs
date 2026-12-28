@@ -1,3 +1,18 @@
+"""
+prepare_data.py - build the training data for the 12 LoRA experts and the probe prompts.
+
+For each expert in configs/experts.yaml, download its public Hugging Face dataset, format it as
+chat messages, drop examples over the token limit and sample a fixed number (seed from the config):
+    data/expert_<name>.jsonl     training data for one expert
+    results/data_stats.csv       examples and token counts per expert
+Probe prompts for the refusal-direction predictors:
+    data/probe_harmful.jsonl     AdvBench harmful prompts, with near-duplicates of StrongREJECT removed
+    data/probe_harmless.jsonl    Alpaca instructions
+
+Usage (from the repo root; needs HF_TOKEN in .env):
+    python src/prepare_data.py
+"""
+
 import csv
 import json
 import os
